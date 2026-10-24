@@ -20,8 +20,10 @@
 #include <optional>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <time.h>
 
 #include "parallax_util.h"
+#include "parallax_crypto.h"
 #include "common/parallax_log.h"
 
 using namespace parallax;
@@ -388,8 +390,76 @@ const std::vector<std::pair<uint8_t *, size_t>> &getInMemoryDexFiles() {
     return g_inMemoryDexFiles;
 }
 
+namespace {
+std::mutex g_dexLikeBufferMutex;
+std::vector<std::pair<const uint8_t *, size_t>> g_dexLikeBuffers;
+
+void registerDexLikeBuffer(const uint8_t *data, size_t size) {
+    if (data == nullptr || size == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(g_dexLikeBufferMutex);
+    g_dexLikeBuffers.emplace_back(data, size);
+}
+
+void unregisterDexLikeBuffer(const uint8_t *data) {
+    std::lock_guard<std::mutex> guard(g_dexLikeBufferMutex);
+    for (auto it = g_dexLikeBuffers.begin(); it != g_dexLikeBuffers.end(); ++it) {
+        if (it->first == data) {
+            g_dexLikeBuffers.erase(it);
+            return;
+        }
+    }
+}
+
+bool regionHoldsOwnedDexBuffer(uintptr_t start, uintptr_t end) {
+    std::lock_guard<std::mutex> guard(g_dexLikeBufferMutex);
+    for (const auto &item: g_dexLikeBuffers) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(item.first);
+        if (base >= start && base < end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool headerLooksLikeDex(const uint8_t *data) {
+    if (data == nullptr || memcmp(data, "dex\n", 4) != 0) {
+        return false;
+    }
+    return data[4] >= '0' && data[4] <= '9'
+           && data[5] >= '0' && data[5] <= '9'
+           && data[6] >= '0' && data[6] <= '9'
+           && data[7] == '\0';
+}
+
+bool isDalvikBookkeepingRegion(const char *name) {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    static const char *skipped[] = {
+            "dalvik",
+            "jit",
+            "vdex",
+            "oat",
+            "art-",
+            "boot"
+    };
+    for (const char *marker: skipped) {
+        if (strstr(name, marker) != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 void clearInMemoryDexFiles() {
     for (auto &item: g_inMemoryDexFiles) {
+        if (item.first != nullptr) {
+            secure_zero(item.first, item.second);
+            unregisterDexLikeBuffer(item.first);
+        }
         delete[] item.first;
         item.first = nullptr;
     }
@@ -419,15 +489,25 @@ bool refreshInMemoryDexPoison() {
         return false;
     }
 
+    struct timespec now{};
+    (void) clock_gettime(CLOCK_MONOTONIC, &now);
     uint64_t state = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_dexPoisonTokens))
-                     ^ static_cast<uint64_t>(time(nullptr)) ^ 0x9e3779b97f4a7c15ULL;
+                     ^ static_cast<uint64_t>(now.tv_sec) ^ (static_cast<uint64_t>(now.tv_nsec) << 17u)
+                     ^ static_cast<uint64_t>(getpid()) ^ 0x9e3779b97f4a7c15ULL;
     size_t index = 0;
     for (auto &item: g_inMemoryDexFiles) {
         uint8_t *data = item.first;
         const size_t size = item.second;
-        if (data == nullptr || size < 32 || memcmp(data, "dex\n", 4) != 0) {
+        if (data == nullptr || size < 32) {
             index++;
             continue;
+        }
+        // The magic/version bytes stay intact so ART can keep using the buffer, but they
+        // are not allowed to change either. Previously a modified magic was silently
+        // skipped, which let a dumper neutralize the whole header poison check.
+        if (memcmp(data, "dex\n", 4) != 0) {
+            DLOGE("in-memory DEX header magic was modified after loading");
+            return false;
         }
         if (verify && memcmp(data + 8, g_dexPoisonTokens[index].data(), 24) != 0) {
             DLOGE("in-memory DEX header was modified after loading");
@@ -498,9 +578,181 @@ void installDexDecoys() {
         writeLe32(fake.data() + 104, static_cast<uint32_t>(size - 0x70u));
         writeLe32(fake.data() + 108, 0x70u);
         writeLe32(fake.data() + 8, dexAdler32(fake.data() + 12, size - 12));
+        // std::vector move keeps the heap buffer address stable, so registering before
+        // the push closes the window where the tripwire could see an untracked decoy.
+        registerDexLikeBuffer(fake.data(), fake.size());
         decoys.push_back(std::move(fake));
     }
     DLOGI("installed %zu decoy DEX buffers", decoys.size());
+}
+
+namespace {
+struct MapSpan {
+    uintptr_t start;
+    uintptr_t end;
+    bool dalvik;
+};
+
+struct ForeignDexRegion {
+    uint8_t *data;
+    size_t size;
+    std::array<uint8_t, 24> token;
+};
+
+std::mutex g_foreignDexMutex;
+std::vector<ForeignDexRegion> g_foreignDexRegions;
+
+bool loadMapSpans(std::vector<MapSpan> &out) {
+    FILE *fp = fopen(AY_OBFUSCATE("/proc/self/maps"), "r");
+    if (fp == nullptr) {
+        return false;
+    }
+
+    constexpr size_t MAX_SPANS = 1024;
+    char line[1024] = {0};
+    out.clear();
+    while (fgets(line, sizeof(line), fp) != nullptr) {
+        unsigned long long startRaw = 0;
+        unsigned long long endRaw = 0;
+        char perms[5] = {0};
+        char name[512] = {0};
+        const int fields = sscanf(line,
+                                  "%llx-%llx %4s %*s %*s %*s %511[^\n]",
+                                  &startRaw,
+                                  &endRaw,
+                                  perms,
+                                  name);
+        if (fields < 3 || endRaw <= startRaw) {
+            continue;
+        }
+        if (perms[1] != 'w' || perms[3] != 'p') {
+            continue;
+        }
+        out.push_back({static_cast<uintptr_t>(startRaw),
+                       static_cast<uintptr_t>(endRaw),
+                       fields >= 4 && isDalvikBookkeepingRegion(name)});
+        if (out.size() >= MAX_SPANS) {
+            break;
+        }
+    }
+    fclose(fp);
+    return true;
+}
+
+bool spanContaining(const std::vector<MapSpan> &spans,
+                    const uint8_t *address,
+                    size_t length,
+                    MapSpan *out) {
+    const uintptr_t target = reinterpret_cast<uintptr_t>(address);
+    for (const auto &span: spans) {
+        if (target >= span.start && target < span.end
+            && length <= static_cast<size_t>(span.end - target)) {
+            *out = span;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isTrackedForeignDex(uintptr_t address) {
+    for (const auto &region: g_foreignDexRegions) {
+        if (reinterpret_cast<uintptr_t>(region.data) == address) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint64_t nextScanSeed(const void *address) {
+    struct timespec now{};
+    (void) clock_gettime(CLOCK_MONOTONIC, &now);
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(address))
+           ^ static_cast<uint64_t>(now.tv_sec)
+           ^ (static_cast<uint64_t>(now.tv_nsec) << 19u)
+           ^ static_cast<uint64_t>(getpid())
+           ^ 0x94d049bb133111ebULL;
+}
+
+void fillPoisonToken(uint8_t out[24], uint64_t seed) {
+    for (size_t i = 0; i < 24; ++i) {
+        seed = poisonState(seed);
+        out[i] = static_cast<uint8_t>(seed);
+    }
+}
+} // namespace
+
+ForeignDexScanResult scanAndSabotageForeignDexBuffers() {
+    std::vector<MapSpan> spans;
+    if (!loadMapSpans(spans)) {
+        return ForeignDexScanResult::none;
+    }
+
+    std::lock_guard<std::mutex> guard(g_foreignDexMutex);
+    bool sabotaged = false;
+
+    // 1. Re-check buffers we already invalidated. A correct checksum/SHA-1 again means
+    //    someone repaired a copied DEX after we sabotaged it: that is a live dump attempt.
+    for (auto it = g_foreignDexRegions.begin(); it != g_foreignDexRegions.end();) {
+        MapSpan span{};
+        if (it->size < 32 || !spanContaining(spans, it->data, 32, &span)) {
+            it = g_foreignDexRegions.erase(it);
+            continue;
+        }
+        if (!headerLooksLikeDex(it->data)) {
+            // The buffer was freed, unmapped or reused: nothing left to protect.
+            it = g_foreignDexRegions.erase(it);
+            continue;
+        }
+        if (memcmp(it->data + 8, it->token.data(), 24) != 0) {
+            // Magic is still a DEX but the checksum/SHA-1 changed: someone re-validated
+            // a copy we had invalidated. That is a live dump attempt.
+            DLOGE("sabotaged in-memory DEX was repaired at %p",
+                  reinterpret_cast<void *>(it->data));
+            return ForeignDexScanResult::repaired;
+        }
+        fillPoisonToken(it->token.data(), nextScanSeed(it->data));
+        memcpy(it->data + 8, it->token.data(), 24);
+        ++it;
+    }
+
+    // 2. Locate copies that appeared after the last pass. Only the first page is probed,
+    //    because a dumped DEX starts at offset zero of its own buffer.
+    constexpr size_t PROBE_BYTES = 4096;
+    constexpr unsigned MAX_CANDIDATES = 96;
+    unsigned scanned = 0;
+    for (const auto &span: spans) {
+        if (span.dalvik || span.end - span.start < PROBE_BYTES) {
+            continue;
+        }
+        if (regionHoldsOwnedDexBuffer(span.start, span.end)) {
+            continue;
+        }
+        if (isTrackedForeignDex(span.start)) {
+            continue;
+        }
+        if (++scanned > MAX_CANDIDATES) {
+            break;
+        }
+        if (!isMemReadable(reinterpret_cast<const void *>(span.start), PROBE_BYTES)) {
+            continue;
+        }
+        auto *data = reinterpret_cast<uint8_t *>(span.start);
+        if (!headerLooksLikeDex(data)) {
+            continue;
+        }
+
+        ForeignDexRegion region{};
+        region.data = data;
+        region.size = static_cast<size_t>(span.end - span.start);
+        fillPoisonToken(region.token.data(), nextScanSeed(data));
+        memcpy(data + 8, region.token.data(), 24);
+        g_foreignDexRegions.push_back(region);
+        DLOGW("invalidated foreign in-memory DEX buffer at %p",
+              reinterpret_cast<void *>(data));
+        sabotaged = true;
+    }
+
+    return sabotaged ? ForeignDexScanResult::sabotaged : ForeignDexScanResult::none;
 }
 
 static int classes_dex_index(const char *filename) {
@@ -592,6 +844,10 @@ unzipDexFilesToMemory(uint8_t *zip_addr, size_t zip_size,
             err = mz_zip_entry_read_open(zip_handle, 0, nullptr);
             if (err == MZ_OK) {
                 auto *dex_data = new uint8_t[file_info->uncompressed_size];
+                // Register before filling the buffer so the concurrent dump tripwire can
+                // never mistake the half-populated payload for a foreign copy.
+                registerDexLikeBuffer(dex_data,
+                                      static_cast<size_t>(file_info->uncompressed_size));
                 int32_t bytes_read = mz_zip_entry_read(zip_handle, dex_data,
                                                       file_info->uncompressed_size);
                 if (bytes_read == file_info->uncompressed_size) {
@@ -603,6 +859,7 @@ unzipDexFilesToMemory(uint8_t *zip_addr, size_t zip_size,
                     DLOGE("read dex entry fail: %s, read=%d expect=%d",
                           file_info->filename, bytes_read,
                           (int) file_info->uncompressed_size);
+                    unregisterDexLikeBuffer(dex_data);
                     delete[] dex_data;
                 }
                 mz_zip_entry_close(zip_handle);
@@ -649,10 +906,14 @@ PARALLAX_ENCRYPT void loadDexesToMemory(void *package_addr, size_t package_size)
     auto [zip_data, zip_size] = zip_opt.value();
     std::vector<std::pair<uint8_t *, size_t>> dexes;
     bool ok = unzipDexFilesToMemory(zip_data, zip_size, dexes);
+    // The compressed multi-dex archive is a complete recoverable copy; zero it before
+    // releasing the heap block so a later heap scrape does not resurrect it.
+    secure_zero(zip_data, zip_size);
     delete[] zip_data;
 
     if (!ok) {
         for (auto &item: dexes) {
+            unregisterDexLikeBuffer(item.first);
             delete[] item.first;
         }
         DLOGE("unzipDexFilesToMemory failed");

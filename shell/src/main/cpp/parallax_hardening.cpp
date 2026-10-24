@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 #include <link.h>
 #include <mbedtls/sha256.h>
@@ -38,11 +39,33 @@ static NativeTextSeal g_nativeTextSeal = {
         {'P', 'X', 'E', 'N', 'D', '0', '0', '1'}
 };
 
+// Second copy of the seal with an XOR-obfuscated digest. A repack that rewrites only the
+// obvious PXHASH01 record (the usual quick patch) still fails the cross-check below.
+__attribute__((used, section(".data.parallax_seal_obfuscated"), aligned(8)))
+static NativeTextSeal g_obfuscatedTextSeal = {
+        {'P', 'X', 'S', 'E', 'A', 'L', '0', '2'},
+        0,
+        0,
+        {0},
+        {'P', 'X', 'E', 'N', 'D', '0', '0', '2'}
+};
+
+constexpr uint8_t SEAL_MASK[32] = {
+        0x5a, 0xc3, 0x17, 0x9e, 0x42, 0x6d, 0xd8, 0x0b,
+        0xf1, 0x34, 0x8a, 0x27, 0xbe, 0x60, 0x95, 0x1c,
+        0x73, 0xe2, 0x4f, 0xa8, 0x09, 0xcd, 0x56, 0xbb,
+        0x28, 0x91, 0xfc, 0x3d, 0x84, 0x1a, 0xe7, 0x62
+};
+
 [[noreturn]] void terminateProtectedProcess();
 
 bool verifyNativeTextHash() {
     if (g_nativeTextSeal.textSize == 0
         || g_nativeTextSeal.textSize > NATIVE_TEXT_LIMIT) {
+        return false;
+    }
+    if (g_obfuscatedTextSeal.textSize != g_nativeTextSeal.textSize
+        || g_obfuscatedTextSeal.textVirtualAddress != g_nativeTextSeal.textVirtualAddress) {
         return false;
     }
 
@@ -68,7 +91,15 @@ bool verifyNativeTextHash() {
                    static_cast<size_t>(g_nativeTextSeal.textSize),
                    digest,
                    0);
-    return constant_time_equal(digest, g_nativeTextSeal.digest, sizeof(digest));
+
+    uint8_t unmasked[32] = {0};
+    for (size_t i = 0; i < sizeof(unmasked); ++i) {
+        unmasked[i] = g_obfuscatedTextSeal.digest[i] ^ SEAL_MASK[i];
+    }
+    const bool primary = constant_time_equal(digest, g_nativeTextSeal.digest, sizeof(digest));
+    const bool secondary = constant_time_equal(digest, unmasked, sizeof(unmasked));
+    secure_zero(unmasked, sizeof(unmasked));
+    return primary && secondary;
 }
 
 bool hasTracerPid() {
@@ -306,8 +337,17 @@ void *parallaxHardeningWatchdog(void *) {
         hardenSensitiveAnonymousMappings();
 
         static unsigned poisonTicks = 0;
-        if ((++poisonTicks & 7u) == 0u && !refreshInMemoryDexPoison()) {
+        if ((++poisonTicks & 1u) == 0u && !refreshInMemoryDexPoison()) {
             terminateProtectedProcess();
+        }
+
+        static unsigned foreignDexTicks = 0;
+        if ((++foreignDexTicks & 7u) == 0u) {
+            const ForeignDexScanResult foreign =
+                    scanAndSabotageForeignDexBuffers();
+            if (foreign == ForeignDexScanResult::repaired) {
+                terminateProtectedProcess();
+            }
         }
 
         static unsigned nativeHashTicks = 0;
@@ -322,7 +362,18 @@ void *parallaxHardeningWatchdog(void *) {
             || hasSelfMemDescriptor()) {
             terminateProtectedProcess();
         }
-        usleep(WATCHDOG_INTERVAL_US);
+
+        // Randomize the cadence so a dumper cannot time a fixed poison window or freeze
+        // the watchdog exactly between two known checks.
+        struct timespec now{};
+        uint64_t jitterSeed = static_cast<uint64_t>(getpid())
+                              ^ 0x9e3779b97f4a7c15ULL;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+            jitterSeed ^= static_cast<uint64_t>(now.tv_nsec);
+        }
+        const useconds_t delay = WATCHDOG_INTERVAL_US
+                                 + static_cast<useconds_t>(jitterSeed % (WATCHDOG_INTERVAL_US + 1u));
+        usleep(delay);
     }
 }
 

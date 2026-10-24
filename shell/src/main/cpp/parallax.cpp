@@ -222,6 +222,12 @@ PARALLAX_ENCRYPT void combineDexElements(JNIEnv *env, jclass klass, jobject targ
         char compressedDexesPathChs[256] = {0};
         getCompressedDexesPath(env,compressedDexesPathChs, ARRAY_LENGTH(compressedDexesPathChs));
         combineDexElement(env, klass, targetClassLoader, compressedDexesPathChs);
+#ifndef DEBUG
+        // Legacy API (<26) loads the payload archive from code_cache. ART keeps the
+        // mapped handle open, so removing the directory entry immediately after loading
+        // leaves the running process intact while denying a static on-disk copy.
+        (void) unlink(compressedDexesPathChs);
+#endif
         printTime("combineDexElements(disk) success, took = ", cl);
     }
 

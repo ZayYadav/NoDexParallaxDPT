@@ -99,12 +99,23 @@ usage: java -jar parallax.jar [option] -f <package_file>
 - installs ten decoy DEX buffers (six DEX-shaped with valid checksum and random
   class data) so a memory dumper emits several unusable candidates alongside the
   real stubs;
+- watches every private writable anonymous mapping for a DEX header the shell did not
+  load; a copied or decrypted buffer is invalidated in place, and a copy that is
+  re-validated afterwards kills the process (`/repaired/` tripwire);
+- fails closed if the live DEX header magic/version changes, instead of silently
+  skipping the poison check (the previous behaviour let a dumper neutralize it);
+- zeroizes the compressed multi-dex archive after unpacking and unlinks the legacy
+  code-cache archive right after API&lt;26 loads it, so no recoverable on-disk copy
+  survives;
 - streams every classic VM opcode array through a per-program HMAC-SHA256 keystream
   with a keyed tag and decodes one instruction at a time from ciphertext, wiping each
   short-lived local opcode after use; a live opcode patch fails the tag check;
-- seals the native `.text` section with a build-time SHA-256 stored in `.data`;
-  the constructor and watchdog re-hash the mapped text, so an inline Frida hook or
-  a patched decoder is detected and the process is killed before app output;
+- seals the native `.text` section with a build-time SHA-256 stored twice: once in a
+  plain `.data.parallax_seal` record and once more in `.data.parallax_seal_obfuscated`
+  with an XOR-masked digest; both must agree, so a quick repack that rewrites only the
+  obvious `PXHASH01` record still fails. The constructor and a jittered watchdog
+  re-hash the mapped text, so an inline Frida hook or a patched decoder is detected and
+  the process is killed before app output;
 - does **not** pin the signing certificate by default, so the sealed APK can be
   re-signed with any keystore;
 - audits the finished APK and aborts if any original `classes*.dex` header or digest is
@@ -173,12 +184,20 @@ starts as a corrupt DEX; it also plants decoy DEX buffers. The method bodies of
 VM-routed methods are native stubs, not original code. Classic VM opcodes are
 keystream-encrypted in memory and decoded one instruction at a time, but the build
 secret lives in the native library, so kernel-level instrumentation can eventually
-recover it. The `.text` seal detects inline patching/hooking of the decoder, but not
+recover it. The foreign-DEX tripwire only sees copies inside the protected process; a
+root reader that copies pages straight into a different process (`/proc/<pid>/mem`,
+`process_vm_readv`) is invisible to it. It still has to repair the poisoned header, and
+the copy it leaves behind is what the tripwire catches. The `.text` seal detects inline patching/hooking of the decoder, but not
 GOT/PLT redirection, dynamic tracing, or a fully repackaged library whose `.data` seal
 was recomputed. A determined attacker can repair the DEX header and ignore the stubs,
 and a passive `/proc/<pid>/mem` scan still recovers the remaining bytes. `MADV_DONTDUMP`/`PROT_NONE` do not stop it
 because `/proc/pid/mem` uses `FOLL_FORCE`; `memfd_secret` would help, but Android
 kernels commonly ship without `CONFIG_SECRETMEM`.
+
+The foreign-DEX tripwire assumes the protected app does not load additional in-memory
+DEX buffers of its own: an unknown DEX copy is treated as hostile and invalidated. If
+your app legitimately loads dynamic in-memory DEX, keep that feature off in one-way
+builds.
 
 Treat the seal as anti-static-recovery + tamper evidence + dump sabotage, not as
 runtime-dump prevention.

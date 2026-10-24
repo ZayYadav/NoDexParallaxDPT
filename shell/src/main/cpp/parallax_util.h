@@ -85,6 +85,20 @@ void poisonInMemoryDexHeaders();
 bool refreshInMemoryDexPoison();
 void installDexDecoys();
 
+enum class ForeignDexScanResult {
+    none,
+    sabotaged,
+    repaired
+};
+
+/**
+ * Scans private writable anonymous mappings for DEX buffers the shell did not load.
+ * A copy is assumed to belong to an in-process dumper or a decrypted scratch buffer, so
+ * its header checksum/SHA-1 is corrupted in place and remembered. If the same buffer is
+ * later re-validated (repaired), the scan reports `repaired` and the caller fails closed.
+ */
+ForeignDexScanResult scanAndSabotageForeignDexBuffers();
+
 std::optional<std::tuple<uint8_t*, size_t>> read_zip_file_entry(void* zip_addr, off_t zip_size, const char* entry_name);
 
 int find_in_maps(int count,...);
