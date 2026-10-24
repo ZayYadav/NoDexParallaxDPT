@@ -1,7 +1,5 @@
 package com.parallax.parallax.hardening;
 
-import com.parallax.parallax.dex.HighValueVmTransformer;
-
 import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
@@ -29,16 +27,33 @@ public class MandatoryMethodsTest {
     }
 
     @Test
-    public void vmRuleCoverageSatisfiesGate() throws Exception {
+    public void verifiedVmCoverageSatisfiesGate() throws Exception {
+        load(Arrays.asList("Lcom/example/Security;->secret(ILjava/lang/String;)V"));
+        MandatoryMethods.beginBuild();
+        MandatoryMethods.recordVmVerified("Lcom/example/Security;->secret(ILjava/lang/String;)V");
+
+        MandatoryMethods.verify();
+    }
+
+    @Test
+    public void selectedVmRuleWithoutTransformationDoesNotSatisfyGate() throws Exception {
         load(Arrays.asList("Lcom/example/Security;->secret(ILjava/lang/String;)V"));
         MandatoryMethods.beginBuild();
 
-        File rules = temporaryFolder.newFile("rules.txt");
-        Files.write(rules.toPath(),
-                "Lcom/example/Security;->secret(*)V\n".getBytes(StandardCharsets.UTF_8));
-        List<HighValueVmTransformer.Rule> parsed = HighValueVmTransformer.loadRules(
-                rules.getAbsolutePath());
-        MandatoryMethods.recordVm(parsed);
+        try {
+            MandatoryMethods.verify();
+            Assert.fail("a selected VM rule must not count before verified transformation");
+        } catch (IOException expected) {
+            Assert.assertTrue(expected.getMessage()
+                    .contains("Lcom/example/Security;->secret(ILjava/lang/String;)V"));
+        }
+    }
+
+    @Test
+    public void wildcardMandatorySignatureMatchesVerifiedVmEvidence() throws Exception {
+        load(Arrays.asList("Lcom/example/Security;->secret(*)V"));
+        MandatoryMethods.beginBuild();
+        MandatoryMethods.recordVmVerified("Lcom/example/Security;->secret(ILjava/lang/String;)V");
 
         MandatoryMethods.verify();
     }
@@ -72,7 +87,7 @@ public class MandatoryMethodsTest {
 
     private void load(List<String> lines) throws Exception {
         File file = temporaryFolder.newFile("mandatory-" + System.nanoTime() + ".txt");
-        Files.write(file.toPath(), lines);
+        Files.write(file.toPath(), lines, StandardCharsets.UTF_8);
         MandatoryMethods.load(file);
     }
 }

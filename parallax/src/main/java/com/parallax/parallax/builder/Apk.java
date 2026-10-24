@@ -488,6 +488,8 @@ public class Apk extends AndroidPackage {
     public void protect() throws IOException {
         super.protect();
         process(this);
+        com.parallax.parallax.hardening.ProtectionReport.getInstance()
+                .assertAutoCriticalPolicy();
         MandatoryMethods.verify();
         if (oneWaySession != null) {
             oneWaySession.finish(getLastBuiltPackagePath());

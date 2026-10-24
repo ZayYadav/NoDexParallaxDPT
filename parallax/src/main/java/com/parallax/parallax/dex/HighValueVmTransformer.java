@@ -210,19 +210,28 @@ public final class HighValueVmTransformer {
         final int id, registerCount, parameterCount, parameterRegisters, parameterTypes, returnType;
         final boolean returnsValue;
         final boolean doubleArguments;
+        final String signature;
         final List<VmOp> ops;
         Program(int id, int registerCount, int parameterCount, int parameterRegisters,
                 int parameterTypes, int returnType, List<VmOp> ops) {
             this(id, registerCount, parameterCount, parameterRegisters, parameterTypes,
-                    returnType, false, ops);
+                    returnType, false, null, ops);
         }
 
         Program(int id, int registerCount, int parameterCount, int parameterRegisters,
                 int parameterTypes, int returnType, boolean doubleArguments, List<VmOp> ops) {
+            this(id, registerCount, parameterCount, parameterRegisters, parameterTypes,
+                    returnType, doubleArguments, null, ops);
+        }
+
+        Program(int id, int registerCount, int parameterCount, int parameterRegisters,
+                int parameterTypes, int returnType, boolean doubleArguments,
+                String signature, List<VmOp> ops) {
             this.id = id; this.registerCount = registerCount; this.parameterCount = parameterCount;
             this.parameterRegisters = parameterRegisters; this.parameterTypes = parameterTypes;
             this.returnType = returnType; this.returnsValue = returnType != RETURN_VOID;
             this.doubleArguments = doubleArguments;
+            this.signature = signature;
             this.ops = ops;
         }
 
@@ -231,6 +240,8 @@ public final class HighValueVmTransformer {
             this(id, registerCount, parameterCount, parameterCount, 0,
                     returnsValue ? RETURN_INT : RETURN_VOID, ops);
         }
+
+        public String getSignature() { return signature; }
     }
 
     public static final class Result {
@@ -500,7 +511,7 @@ public final class HighValueVmTransformer {
             address += i.getCodeUnits();
         }
         return new Program(methodId, registerCount, method.getParameterTypes().size(),
-                parameterRegisters, parameterTypes, returnType, uplift, ops);
+                parameterRegisters, parameterTypes, returnType, uplift, signature, ops);
     }
 
     private static IOException unsupported(String signature, String why) {

@@ -69,6 +69,7 @@ public class ProtectionReportTest {
                 new String(Files.readAllBytes(files[0].toPath()), StandardCharsets.UTF_8));
 
         Assert.assertFalse(root.getJSONObject("signing").getBoolean("signed"));
+        Assert.assertFalse(root.getJSONObject("auto_critical").getBoolean("enabled"));
         Assert.assertEquals(0.0, root.getJSONObject("method_coverage")
                 .getDouble("dpt_coverage_percent"), 0.01);
     }

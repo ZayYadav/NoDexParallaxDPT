@@ -250,6 +250,7 @@ jobs:
           test -s "$SEALED.security.json"
           test -s "$SEALED.security.txt"
           grep -q '"certificate_pinned": false' "$SEALED.security.json"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1], encoding="utf-8")); a=r["auto_critical"]; assert a["enabled"] is True, "automatic analyzer did not run"; assert a["policy"]=="compatible", a["policy"]; assert a["total_methods"]>0, a; assert a["dpt_signature_count"]>0, a; assert a["high"]==a["high_vm"]+a["high_dpt"]+a["high_unprotected"], a; assert a["high_unprotected"]==0, a; print("auto-critical coverage:", a["high_vm"], "VM,", a["high_dpt"], "DPT,", a["high_unprotected"], "unprotected")' "$SEALED.security.json"
           unzip -t "$SEALED" >/dev/null
 
           # The sealed APK must accept a completely different signing certificate.

@@ -324,7 +324,7 @@ public class DexUtils {
                         instructionList.add(instruction);
                         if (stats != null) {
                             stats.protectedMethods++;
-                            if (stats.collectSignatures && MandatoryMethods.active()) {
+                            if (stats.collectSignatures) {
                                 String signature = methodSignature(dex, classDef, method);
                                 stats.protectedSignatures.add(signature);
                                 MandatoryMethods.recordDpt(signature);

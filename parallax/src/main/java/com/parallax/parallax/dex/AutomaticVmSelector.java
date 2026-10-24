@@ -45,15 +45,18 @@ final class AutomaticVmSelector {
         private final List<HighValueVmTransformer.Rule> vm4Rules;
         private final int eligibleCount;
         private final int totalCount;
+        private final AutoCriticalAnalyzer.Analysis analysis;
 
         Selection(List<HighValueVmTransformer.Rule> vmRules,
                   List<HighValueVmTransformer.Rule> vm4Rules,
                   int eligibleCount,
-                  int totalCount) {
+                  int totalCount,
+                  AutoCriticalAnalyzer.Analysis analysis) {
             this.vmRules = vmRules;
             this.vm4Rules = vm4Rules;
             this.eligibleCount = eligibleCount;
             this.totalCount = totalCount;
+            this.analysis = analysis;
         }
 
         List<HighValueVmTransformer.Rule> getVmRules() { return vmRules; }
@@ -61,6 +64,7 @@ final class AutomaticVmSelector {
         int getEligibleCount() { return eligibleCount; }
         int getTotalCount() { return totalCount; }
         int getSelectedCount() { return vmRules.size() + vm4Rules.size(); }
+        AutoCriticalAnalyzer.Analysis getAnalysis() { return analysis; }
     }
 
     private static final class Candidate {
@@ -71,6 +75,7 @@ final class AutomaticVmSelector {
         final int arithmeticCount;
         final boolean sensitiveName;
         final char valueType;
+        AutoCriticalAnalyzer.Candidate critical;
 
         Candidate(String signature, int score, int instructionCount, int branchCount,
                   int arithmeticCount, boolean sensitiveName, char valueType) {
@@ -91,27 +96,16 @@ final class AutomaticVmSelector {
     }
 
     static Selection select(List<File> dexFiles, boolean fullCoverage) throws IOException {
+        AutoCriticalAnalyzer.Analysis analysis = AutoCriticalAnalyzer.analyze(dexFiles);
         List<Candidate> candidates = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        int totalMethods = 0;
 
-        for (File dex : dexFiles) {
-            DexBackedDexFile file = DexFileFactory.loadDexFile(dex, Opcodes.getDefault());
-            for (ClassDef classDef : file.getClasses()) {
-                if (isFrameworkClass(classDef.getType())) continue;
-                for (Method method : classDef.getMethods()) {
-                    totalMethods++;
-                    Candidate candidate = inspect(method, fullCoverage);
-                    if (candidate != null && seen.add(candidate.signature)) {
-                        candidates.add(candidate);
-                    }
-                }
+        for (AutoCriticalAnalyzer.Candidate critical : analysis.getCandidates()) {
+            Candidate candidate = inspect(critical.getMethod(), fullCoverage);
+            if (candidate != null) {
+                candidate.critical = critical;
+                candidates.add(candidate);
             }
         }
-
-        candidates.sort(Comparator
-                .comparingInt((Candidate c) -> c.score).reversed()
-                .thenComparing(c -> c.signature));
 
         List<HighValueVmTransformer.Rule> vm = new ArrayList<>();
         List<HighValueVmTransformer.Rule> vm4 = new ArrayList<>();
@@ -120,9 +114,16 @@ final class AutomaticVmSelector {
         int selected = Math.min(candidates.size(), maxTotal);
         for (int i = 0; i < selected; i++) {
             Candidate candidate = candidates.get(i);
-            Tier tier = candidate.valueType == 'J' ? Tier.VM
-                    : classify(candidate.instructionCount, candidate.branchCount,
-                    candidate.arithmeticCount, candidate.sensitiveName);
+            Tier tier;
+            if (candidate.critical != null
+                    && candidate.critical.getConfidence() == AutoCriticalAnalyzer.Confidence.HIGH
+                    && candidate.valueType != 'J') {
+                tier = Tier.VM4;
+            } else {
+                tier = candidate.valueType == 'J' ? Tier.VM
+                        : classify(candidate.instructionCount, candidate.branchCount,
+                        candidate.arithmeticCount, candidate.sensitiveName);
+            }
             if (tier == Tier.VM4 && vm4.size() < maxVm4) {
                 vm4.add(new HighValueVmTransformer.Rule(candidate.signature));
             } else {
@@ -130,7 +131,8 @@ final class AutomaticVmSelector {
             }
         }
         return new Selection(Collections.unmodifiableList(vm),
-                Collections.unmodifiableList(vm4), candidates.size(), totalMethods);
+                Collections.unmodifiableList(vm4), candidates.size(),
+                analysis.getTotalMethods(), analysis);
     }
 
     static Tier classify(int instructionCount, int branchCount,
@@ -227,7 +229,7 @@ final class AutomaticVmSelector {
         return out.append(')').append(method.getReturnType()).toString();
     }
 
-    private static boolean isBranch(Opcode op) {
+    static boolean isBranch(Opcode op) {
         switch (op) {
             case GOTO: case GOTO_16: case GOTO_32:
             case IF_EQZ: case IF_NEZ: case IF_LTZ: case IF_GEZ: case IF_GTZ: case IF_LEZ:
@@ -238,7 +240,7 @@ final class AutomaticVmSelector {
         }
     }
 
-    private static boolean isArithmetic(Opcode op) {
+    static boolean isArithmetic(Opcode op) {
         switch (op) {
             case NEG_INT: case NOT_INT:
             case ADD_INT: case SUB_INT: case MUL_INT: case DIV_INT: case REM_INT:

@@ -97,6 +97,23 @@ New build-time components:
   `Apk.protect()` throws and the build fails.
 - `DexUtils.methodSignature(...)` produces the same `Lclass;->name(params)ret` format used
   by `AutomaticVmSelector` and `HighValueVmTransformer`.
+- `AutoCriticalAnalyzer` inspects every DEX file and ranks methods structurally (APIs,
+  entry points, call graph, literals, branches, try blocks, size) as HIGH, MEDIUM, LOW or
+  EXCLUDED. Obfuscated names are not treated as proof; only framework lifecycle names
+  are recognized because applications cannot rename them.
+- `AutomaticVmSelector` consumes that ranking. HIGH methods that pass the existing
+  native VM opcode/type checks are routed to VM4; other HIGH methods stay on DPT.
+- VM coverage is evidence-based: `MandatoryMethods.recordVmVerified(...)` and
+  `ProtectionReport.recordVmSignatures(...)` run only after the encrypted native payload
+  was written. A selected but failed conversion therefore cannot satisfy a gate or
+  inflate coverage.
+- `ProtectionReport.auto_critical` records totals, per-confidence counts, VM/DPT/
+  unprotected HIGH counts, reason counts, fallbacks, unresolved HIGH signatures, and a
+  bounded selection manifest. `--strict-auto` fails the build on unresolved HIGH;
+  compatible mode records the risk and continues.
+- `DexUtils` now always collects concrete protected signatures (even when no mandatory
+  list is loaded), and `Apk.protect()` applies the auto-critical policy before
+  `MandatoryMethods.verify()`.
 
 Deferred methods are reported, not hidden: the report names the counts and the audit
 section records the gate result.
@@ -119,8 +136,12 @@ section records the gate result.
 
 - `ProtectionReportTest` — JSON/text generation, coverage math, unpinned signing,
   unsigned output.
-- `MandatoryMethodsTest` — DPT coverage passes, VM wildcard rule passes, missing method
-  fails, empty list is rejected.
+- `MandatoryMethodsTest` — DPT coverage passes, verified VM evidence passes, a selected
+  but untransformed VM rule fails, wildcard matching passes, missing method fails, and an
+  empty list is rejected.
+- `AutoCriticalAnalyzerTest` — obfuscated crypto is HIGH, ordinary arithmetic is LOW,
+  lifecycle entry points and call-graph reachability are recognized, and multidex input
+  is combined.
 - `SigningCompatibilityTest` — the default config serializes no `app_sign_sha256`
   (any-certificate mode); an explicit pin is serialized for runtime verification.
 - Existing `CodeItemPayloadCryptoTest` covers AES-GCM round-trip, ciphertext/tag

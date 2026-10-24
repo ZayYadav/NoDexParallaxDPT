@@ -33,6 +33,7 @@ public class Parallax {
     private static final String MANIFEST_BUILD_KEY_ATTR = "Parallax-Build-Key";
     private static final String OPTION_HIGH_VALUE_METHODS = "high-value-methods";
     private static final String OPTION_MANDATORY_METHODS = "mandatory-methods";
+    private static final String OPTION_AUTO_CRITICAL_STRICT = "strict-auto";
     private static String expectedSignSha256;
 
     public static void main(String[] args) {
@@ -145,6 +146,10 @@ public class Parallax {
         options.addOption(new Option(Const.OPTION_VERIFY_SIGN, Const.OPTION_VERIFY_SIGN_LONG, false, "Enable runtime app signature verification. The certificate SHA-256 is computed automatically from the signing keystore.\n"));
         options.addOption(new Option(null, Const.OPTION_EXPECT_SIGN_LONG, true,
                 "Expected signing certificate SHA-256 for runtime pinning. Use when the APK will be re-signed after protection with your own keystore; the payload seal and runtime checks bind to this certificate instead of the temporary protection key.\n"));
+        options.addOption(new Option(null, OPTION_AUTO_CRITICAL_STRICT, false,
+                "Fail the build when the automatic critical-method analyzer finds a HIGH-value "
+                        + "method with neither verified native VM nor DPT coverage. Default is "
+                        + "compatible: record the risk in the report and continue. APK only.\n"));
         options.addOption(new Option(null, Const.OPTION_ONE_WAY_LONG, false,
                 "One-way seal: refuse already-protected inputs, forbid -K/--keep-classes, keep every runtime "
                         + "check enabled, audit the output for original DEX bytes, write machine-readable and "
@@ -207,6 +212,11 @@ public class Parallax {
             setExpectedSignSha256(expectedSign);
 
             boolean oneWaySeal = commandLine.hasOption(Const.OPTION_ONE_WAY_LONG);
+            boolean autoCriticalStrict = commandLine.hasOption(OPTION_AUTO_CRITICAL_STRICT);
+            if (autoCriticalStrict && !filePath.endsWith(".apk")) {
+                usage(options, "--strict-auto is currently APK-only.");
+                return null;
+            }
             if (oneWaySeal && commandLine.hasOption(Const.OPTION_KEEP_CLASSES)) {
                 usage(options, "--one-way cannot be combined with -K/--keep-classes; kept method bodies remain recoverable from the APK.");
                 return null;
@@ -260,6 +270,7 @@ public class Parallax {
                         .protectConfigFile(commandLine.getOptionValue(Const.OPTION_PROTECT_CONFIG))
                         .verifySign(commandLine.hasOption(Const.OPTION_VERIFY_SIGN) || expectedSign != null)
                         .oneWaySeal(oneWaySeal)
+                        .autoCriticalStrict(autoCriticalStrict)
                         .riskCheckFlags(riskCheckFlags)
                         .build();
             }

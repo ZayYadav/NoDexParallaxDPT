@@ -80,6 +80,10 @@ usage: java -jar parallax.jar [option] -f <package_file>
                              in this file is protected by the native VM or the DPT
                              method vault. One signature per line; # starts a
                              comment. APK only.
+    --strict-auto            Fail the build when the automatic analyzer finds a
+                             HIGH-value method with neither verified native VM nor
+                             DPT coverage. Default is compatible: the risk is
+                             recorded in the security report. APK only.
     --expect-sign <sha256>   Pin the certificate that will sign the APK *after*
                              protection (64 hex chars, no colons). Use this when you
                              protect first and re-sign with your own keystore later.
@@ -130,6 +134,22 @@ usage: java -jar parallax.jar [option] -f <package_file>
   hashes, signing mode, VM/DPT coverage, deferred methods and every audit result;
 - overwrites and erases the workspace and every intermediate artifact;
 - writes `<output>.oneway` with the input/output SHA-256 identities for auditing.
+
+## Automatic critical-method analysis
+
+Every APK build runs a zero-config analyzer over all DEX files (Java, Kotlin, multidex
+and obfuscated names). It inspects bytecode, API references, entry points, call-graph
+reachability, sensitive literals and control-flow shape, then ranks methods as HIGH,
+MEDIUM, LOW or EXCLUDED. HIGH methods that fit the native VM subset move there; the
+remaining HIGH methods stay on the DPT method-vault path. The ranking is internal, so
+no method-list file is required and names alone are never treated as proof.
+
+A HIGH method counts as VM-covered only after its native payload was written and the
+concrete transformed signature was recorded. Otherwise it must have verified DPT
+coverage. Compatible mode (default) writes unresolved HIGH methods to
+`auto_critical.unresolved_high` in the security report and continues; `--strict-auto`
+turns that condition into a build failure. `--mandatory-methods` remains available as
+explicit caller policy and is evaluated after the automatic layers.
 
 `--mandatory-methods <file>` is a fail-closed gate for methods you consider critical.
 Each line is a canonical signature such as

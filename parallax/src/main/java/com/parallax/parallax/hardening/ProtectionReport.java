@@ -1,5 +1,6 @@
 package com.parallax.parallax.hardening;
 
+import com.parallax.parallax.dex.AutoCriticalAnalyzer;
 import com.parallax.parallax.util.LogUtils;
 
 import org.json.JSONArray;
@@ -11,11 +12,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -38,6 +41,7 @@ public final class ProtectionReport {
     private static final String[] LIMITATIONS = {
             "In-process defenses cannot stop a root reader using /proc/<pid>/mem or process_vm_readv.",
             "The payload seal authenticates bytes; it does not make a determined reverse engineer's work impossible.",
+            "Automatic critical-method selection is heuristic; verify the report before shipping security-critical apps.",
             "Keep truly critical logic (license checks, secret derivation) on a server you control.",
     };
 
@@ -49,8 +53,14 @@ public final class ProtectionReport {
 
     private final Map<String, String> inputDexHashes = new ConcurrentHashMap<>();
     private final Map<String, String> signing = new ConcurrentHashMap<>();
+    private final Set<String> dptSignatures = ConcurrentHashMap.newKeySet();
+    private final Set<String> vmSignatures = ConcurrentHashMap.newKeySet();
+    private final List<String> vmFallbacks = Collections.synchronizedList(new ArrayList<>());
     private final List<AuditEntry> audit = Collections.synchronizedList(new ArrayList<>());
     private final Object writeLock = new Object();
+
+    private volatile AutoCriticalAnalyzer.Analysis autoAnalysis;
+    private volatile boolean autoStrict;
 
     private volatile String inputPath;
     private volatile String inputSha256;
@@ -112,6 +122,11 @@ public final class ProtectionReport {
             inputDexHashes.putAll(dexHashes);
         }
         signing.clear();
+        dptSignatures.clear();
+        vmSignatures.clear();
+        vmFallbacks.clear();
+        autoAnalysis = null;
+        autoStrict = false;
         audit.clear();
     }
 
@@ -138,6 +153,104 @@ public final class ProtectionReport {
 
     public void addAudit(String check, boolean ok, String detail) {
         audit.add(new AuditEntry(check, ok, detail == null ? "" : detail));
+    }
+
+    public void setAutoCritical(AutoCriticalAnalyzer.Analysis analysis, boolean strict) {
+        autoAnalysis = analysis;
+        autoStrict = strict;
+    }
+
+    public void recordDptSignature(String signature) {
+        if (signature != null && !signature.isEmpty()) {
+            dptSignatures.add(signature);
+        }
+    }
+
+    public void recordDptSignatures(Collection<String> signatures) {
+        if (signatures == null) {
+            return;
+        }
+        for (String signature : signatures) {
+            recordDptSignature(signature);
+        }
+    }
+
+    public void recordVmSignatures(Collection<String> signatures) {
+        if (signatures == null) {
+            return;
+        }
+        for (String signature : signatures) {
+            if (signature != null && !signature.isEmpty()) {
+                vmSignatures.add(signature);
+            }
+        }
+    }
+
+    public void addVmFallback(String dex, String reason) {
+        vmFallbacks.add((dex == null ? "unknown" : dex) + ": "
+                + (reason == null ? "unspecified fallback" : reason));
+    }
+
+    private String protectedBy(String signature) {
+        if (vmSignatures.contains(signature)) {
+            return "vm";
+        }
+        if (dptSignatures.contains(signature)) {
+            return "dpt";
+        }
+        return "unprotected";
+    }
+
+    private List<AutoCriticalAnalyzer.Candidate> unresolvedHigh() {
+        AutoCriticalAnalyzer.Analysis analysis = autoAnalysis;
+        if (analysis == null) {
+            return Collections.emptyList();
+        }
+        List<AutoCriticalAnalyzer.Candidate> unresolved = new ArrayList<>();
+        for (AutoCriticalAnalyzer.Candidate candidate : analysis.getCandidates()) {
+            if (candidate.getConfidence() == AutoCriticalAnalyzer.Confidence.HIGH
+                    && "unprotected".equals(protectedBy(candidate.getSignature()))) {
+                unresolved.add(candidate);
+            }
+        }
+        return unresolved;
+    }
+
+    /**
+     * Fail-closed optional policy for automatic analysis. Compatible mode records unresolved
+     * high-value methods as risks; strict mode aborts the build before the report is written.
+     */
+    public void assertAutoCriticalPolicy() throws IOException {
+        AutoCriticalAnalyzer.Analysis analysis = autoAnalysis;
+        if (analysis == null) {
+            return;
+        }
+        List<AutoCriticalAnalyzer.Candidate> unresolved = unresolvedHigh();
+        int high = analysis.count(AutoCriticalAnalyzer.Confidence.HIGH);
+        addAudit("auto-critical-high-coverage", unresolved.isEmpty(),
+                (high - unresolved.size()) + "/" + high
+                        + " high-value methods have VM or DPT evidence"
+                        + (unresolved.isEmpty() ? "" : "; unresolved=" + signatures(unresolved, 20)));
+        if (autoStrict && !unresolved.isEmpty()) {
+            throw new IOException("Strict auto-critical policy rejected the build; "
+                    + unresolved.size() + " high-value method(s) are unprotected: "
+                    + signatures(unresolved, 20));
+        }
+    }
+
+    private static String signatures(List<AutoCriticalAnalyzer.Candidate> candidates, int limit) {
+        StringBuilder out = new StringBuilder();
+        int count = Math.min(limit, candidates.size());
+        for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                out.append(", ");
+            }
+            out.append(candidates.get(i).getSignature());
+        }
+        if (candidates.size() > count) {
+            out.append(", ...");
+        }
+        return out.toString();
     }
 
     private int protectedMethods() {
@@ -222,6 +335,7 @@ public final class ProtectionReport {
             methods.put("dpt_coverage_percent", round(dptCoveragePercent()));
             methods.put("vm_coverage_percent", round(vmCoveragePercent()));
             root.put("method_coverage", methods);
+            root.put("auto_critical", buildAutoCriticalJson());
 
             JSONArray auditJson = new JSONArray();
             for (AuditEntry entry : auditSnapshot) {
@@ -267,6 +381,16 @@ public final class ProtectionReport {
             text.append("methods_vm_unsupported=").append(vm.unsupported).append('\n');
             text.append("dpt_coverage_percent=").append(round(dptCoveragePercent())).append('\n');
             text.append("vm_coverage_percent=").append(round(vmCoveragePercent())).append('\n');
+            AutoCriticalAnalyzer.Analysis analysis = autoAnalysis;
+            text.append("auto_critical_enabled=").append(analysis != null).append('\n');
+            text.append("auto_critical_policy=").append(autoStrict ? "strict" : "compatible").append('\n');
+            if (analysis != null) {
+                text.append("auto_high=").append(analysis.count(AutoCriticalAnalyzer.Confidence.HIGH)).append('\n');
+                text.append("auto_medium=").append(analysis.count(AutoCriticalAnalyzer.Confidence.MEDIUM)).append('\n');
+                text.append("auto_low=").append(analysis.count(AutoCriticalAnalyzer.Confidence.LOW)).append('\n');
+                text.append("auto_excluded=").append(analysis.getExcludedMethods()).append('\n');
+                text.append("auto_high_unprotected=").append(unresolvedHigh().size()).append('\n');
+            }
             for (AuditEntry entry : auditSnapshot) {
                 text.append("audit=").append(entry.check).append(':')
                         .append(entry.ok ? "ok" : "FAILED").append(':')
@@ -284,6 +408,89 @@ public final class ProtectionReport {
             LogUtils.info("Protection report written: %s", textFile.getAbsolutePath());
             return new File[]{jsonFile, textFile};
         }
+    }
+
+    private JSONObject buildAutoCriticalJson() {
+        AutoCriticalAnalyzer.Analysis analysis = autoAnalysis;
+        JSONObject out = new JSONObject();
+        out.put("enabled", analysis != null);
+        out.put("policy", autoStrict ? "strict" : "compatible");
+        if (analysis == null) {
+            return out;
+        }
+
+        out.put("total_methods", analysis.getTotalMethods());
+        out.put("excluded_methods", analysis.getExcludedMethods());
+        out.put("analyzed_methods", analysis.getAnalyzedMethods());
+        out.put("high", analysis.count(AutoCriticalAnalyzer.Confidence.HIGH));
+        out.put("medium", analysis.count(AutoCriticalAnalyzer.Confidence.MEDIUM));
+        out.put("low", analysis.count(AutoCriticalAnalyzer.Confidence.LOW));
+        out.put("excluded", analysis.getExcludedMethods());
+
+        int highVm = 0;
+        int highDpt = 0;
+        int highUnprotected = 0;
+        for (AutoCriticalAnalyzer.Candidate candidate : analysis.getCandidates()) {
+            if (candidate.getConfidence() != AutoCriticalAnalyzer.Confidence.HIGH) {
+                continue;
+            }
+            String by = protectedBy(candidate.getSignature());
+            if ("vm".equals(by)) {
+                highVm++;
+            } else if ("dpt".equals(by)) {
+                highDpt++;
+            } else {
+                highUnprotected++;
+            }
+        }
+        out.put("high_vm", highVm);
+        out.put("high_dpt", highDpt);
+        out.put("high_unprotected", highUnprotected);
+        out.put("vm_signature_count", vmSignatures.size());
+        out.put("dpt_signature_count", dptSignatures.size());
+
+        JSONObject reasons = new JSONObject();
+        for (Map.Entry<String, Integer> entry : analysis.getReasonCounts().entrySet()) {
+            reasons.put(entry.getKey(), entry.getValue());
+        }
+        out.put("reason_counts", reasons);
+
+        JSONArray fallbacks = new JSONArray();
+        synchronized (vmFallbacks) {
+            for (String fallback : vmFallbacks) {
+                fallbacks.put(fallback);
+            }
+        }
+        out.put("fallbacks", fallbacks);
+
+        JSONArray unresolved = new JSONArray();
+        List<AutoCriticalAnalyzer.Candidate> unresolvedCandidates = unresolvedHigh();
+        for (int i = 0; i < Math.min(50, unresolvedCandidates.size()); i++) {
+            unresolved.put(unresolvedCandidates.get(i).getSignature());
+        }
+        out.put("unresolved_high", unresolved);
+
+        JSONArray manifest = new JSONArray();
+        int limit = Math.min(250, analysis.getCandidates().size());
+        for (int i = 0; i < limit; i++) {
+            AutoCriticalAnalyzer.Candidate candidate = analysis.getCandidates().get(i);
+            JSONObject item = new JSONObject();
+            item.put("signature", candidate.getSignature());
+            item.put("confidence", candidate.getConfidence().name().toLowerCase(Locale.US));
+            item.put("score", candidate.getScore());
+            item.put("instructions", candidate.getInstructionCount());
+            item.put("branches", candidate.getBranchCount());
+            item.put("protected_by", protectedBy(candidate.getSignature()));
+            JSONArray candidateReasons = new JSONArray();
+            for (String reason : candidate.getReasons()) {
+                candidateReasons.put(reason);
+            }
+            item.put("reasons", candidateReasons);
+            manifest.put(item);
+        }
+        out.put("selection_manifest", manifest);
+        out.put("manifest_truncated", analysis.getCandidates().size() > limit);
+        return out;
     }
 
     private static double round(double value) {

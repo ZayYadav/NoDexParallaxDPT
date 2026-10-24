@@ -1,6 +1,5 @@
 package com.parallax.parallax.hardening;
 
-import com.parallax.parallax.dex.HighValueVmTransformer;
 import com.parallax.parallax.util.LogUtils;
 
 import java.io.File;
@@ -27,7 +26,7 @@ import java.util.regex.Pattern;
 public final class MandatoryMethods {
 
     private static volatile Set<String> required = Collections.emptySet();
-    private static final Set<String> vmPatterns = ConcurrentHashMap.newKeySet();
+    private static final Set<String> verifiedVm = ConcurrentHashMap.newKeySet();
     private static final Set<String> dptProtected = ConcurrentHashMap.newKeySet();
 
     private MandatoryMethods() {
@@ -61,23 +60,32 @@ public final class MandatoryMethods {
 
     /** Clears per-build routed/protected evidence but keeps the loaded requirement list. */
     public static void beginBuild() {
-        vmPatterns.clear();
+        verifiedVm.clear();
         dptProtected.clear();
     }
 
-    public static void recordVm(Collection<HighValueVmTransformer.Rule> rules) {
-        if (!active() || rules == null) {
+    /**
+     * Records VM evidence only after a transformer returned programs and the sealed
+     * payload was written. Selected rules are deliberately not evidence: a candidate can
+     * be selected and still fail conversion.
+     */
+    public static void recordVmVerified(String signature) {
+        if (signature != null && !signature.isEmpty()) {
+            verifiedVm.add(signature);
+        }
+    }
+
+    public static void recordVmVerified(Collection<String> signatures) {
+        if (signatures == null) {
             return;
         }
-        for (HighValueVmTransformer.Rule rule : rules) {
-            if (rule.getSource() != null) {
-                vmPatterns.add(rule.getSource());
-            }
+        for (String signature : signatures) {
+            recordVmVerified(signature);
         }
     }
 
     public static void recordDpt(String signature) {
-        if (active() && signature != null) {
+        if (signature != null && !signature.isEmpty()) {
             dptProtected.add(signature);
         }
     }
@@ -91,7 +99,7 @@ public final class MandatoryMethods {
         }
         List<String> missing = new ArrayList<>();
         for (String signature : required) {
-            if (dptProtected.contains(signature) || matchesAny(vmPatterns, signature)) {
+            if (covers(dptProtected, signature) || covers(verifiedVm, signature)) {
                 continue;
             }
             missing.add(signature);
@@ -107,9 +115,12 @@ public final class MandatoryMethods {
         LogUtils.info("Mandatory method gate passed: %d signature(s)", required.size());
     }
 
-    private static boolean matchesAny(Set<String> patterns, String signature) {
-        for (String pattern : patterns) {
-            if (globMatches(pattern, signature)) {
+    private static boolean covers(Set<String> evidence, String required) {
+        if (evidence.contains(required)) {
+            return true;
+        }
+        for (String concrete : evidence) {
+            if (globMatches(required, concrete) || globMatches(concrete, required)) {
                 return true;
             }
         }

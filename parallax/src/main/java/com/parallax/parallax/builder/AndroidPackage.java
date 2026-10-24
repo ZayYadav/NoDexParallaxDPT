@@ -74,6 +74,7 @@ public abstract class AndroidPackage {
         public String protectConfigFile = null;
         public boolean verifySign = false;
         public boolean oneWaySeal = false;
+        public boolean autoCriticalStrict = false;
         public int riskCheckFlags = 0;
 
         public Builder filePath(String path) {
@@ -113,6 +114,11 @@ public abstract class AndroidPackage {
 
         public Builder oneWaySeal(boolean oneWaySeal) {
             this.oneWaySeal = oneWaySeal;
+            return this;
+        }
+
+        public Builder autoCriticalStrict(boolean autoCriticalStrict) {
+            this.autoCriticalStrict = autoCriticalStrict;
             return this;
         }
 
@@ -168,6 +174,7 @@ public abstract class AndroidPackage {
     private String protectConfigFile;
     private boolean verifySign = false;
     private boolean oneWaySeal = false;
+    private boolean autoCriticalStrict = false;
     private int riskCheckFlags = 0;
     private volatile String lastBuiltPackagePath = null;
     protected OneWaySeal.Session oneWaySession = null;
@@ -187,6 +194,7 @@ public abstract class AndroidPackage {
         setProtectConfigFile(builder.protectConfigFile);
         setVerifySign(builder.verifySign);
         setOneWaySeal(builder.oneWaySeal);
+        setAutoCriticalStrict(builder.autoCriticalStrict);
         setRiskCheckFlags(builder.riskCheckFlags);
     }
 
@@ -196,6 +204,14 @@ public abstract class AndroidPackage {
 
     public boolean isOneWaySeal() {
         return oneWaySeal;
+    }
+
+    public void setAutoCriticalStrict(boolean autoCriticalStrict) {
+        this.autoCriticalStrict = autoCriticalStrict;
+    }
+
+    public boolean isAutoCriticalStrict() {
+        return autoCriticalStrict;
     }
 
     public String getLastBuiltPackagePath() {
@@ -752,12 +768,13 @@ public abstract class AndroidPackage {
                 File extractedDexFile = new File(dexFile.getParent(), extractedDexName);
 
                 boolean obfuscate = !isSmaller();
-                DexUtils.MethodStats stats = new DexUtils.MethodStats(MandatoryMethods.active());
+                DexUtils.MethodStats stats = new DexUtils.MethodStats(true);
                 List<Instruction> ret = DexUtils.extractAllMethods(dexFile, extractedDexFile, getPackageName(), isDumpCode(), obfuscate, stats);
                 instructionMap.put(dexNo, ret);
                 ProtectionReport.getInstance().addDptStats(stats.totalMethods,
                         stats.protectedMethods, stats.excludedMethods,
                         stats.deferredMethods, stats.duplicateCodeMethods);
+                ProtectionReport.getInstance().recordDptSignatures(stats.protectedSignatures);
 
                 File dexFileRightHashes = new File(dexFile.getParent(), FileUtils.getNewFileSuffix(dexFile.getName(),"dat"));
 
@@ -1252,6 +1269,7 @@ public abstract class AndroidPackage {
 
         // One-way builds move every VM-eligible method instead of the top-N heuristic.
         HighValueVmCoordinator.setFullCoverage(isOneWaySeal());
+        HighValueVmCoordinator.setAutoCriticalStrict(isAutoCriticalStrict());
 
         processRuleFile();
         processProtectConfigFile();

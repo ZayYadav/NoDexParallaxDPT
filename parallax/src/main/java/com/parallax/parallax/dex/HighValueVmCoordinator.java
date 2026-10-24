@@ -23,6 +23,8 @@ public final class HighValueVmCoordinator {
 
     private static volatile String rulesPath;
     private static volatile boolean fullCoverage;
+    private static volatile boolean autoCriticalStrict;
+    private static volatile AutoCriticalAnalyzer.Analysis lastAnalysis;
     private static boolean prepared;
 
     private HighValueVmCoordinator() {}
@@ -45,6 +47,28 @@ public final class HighValueVmCoordinator {
 
     public static String getRulesPath() {
         return rulesPath;
+    }
+
+    public static synchronized void setAutoCriticalStrict(boolean value) {
+        autoCriticalStrict = value;
+    }
+
+    public static boolean isAutoCriticalStrict() {
+        return autoCriticalStrict;
+    }
+
+    public static AutoCriticalAnalyzer.Analysis getLastAnalysis() {
+        return lastAnalysis;
+    }
+
+    private static List<String> signatures(List<HighValueVmTransformer.Program> programs) {
+        List<String> signatures = new ArrayList<>(programs.size());
+        for (HighValueVmTransformer.Program program : programs) {
+            if (program.getSignature() != null) {
+                signatures.add(program.getSignature());
+            }
+        }
+        return signatures;
     }
 
     /**
@@ -79,6 +103,8 @@ public final class HighValueVmCoordinator {
 
         List<File> dexFiles = new ArrayList<>(Arrays.asList(candidates));
         dexFiles.sort(Comparator.comparing(File::getName));
+        lastAnalysis = null;
+        ProtectionReport.getInstance().setAutoCritical(null, autoCriticalStrict);
         return explicit
                 ? prepareExplicitVm4(workspace, dexFiles, encKey)
                 : prepareAutomaticMixed(workspace, dexFiles, encKey);
@@ -109,13 +135,15 @@ public final class HighValueVmCoordinator {
         if (programs.isEmpty()) {
             throw new IOException("High-value VM was enabled but no methods were converted");
         }
-        MandatoryMethods.recordVm(rules);
-        ProtectionReport.getInstance().setVmCoverage(
-                programs.size(), programs.size(), programs.size(), 0, 0);
 
         File assets = ensureAssets(workspace);
         HighValueVmFourLayerCodec.writeEncryptedPayload(new File(assets, VM4_ASSET), programs, encKey);
         Files.deleteIfExists(new File(assets, CLASSIC_VM_ASSET).toPath());
+        List<String> verified = signatures(programs);
+        MandatoryMethods.recordVmVerified(verified);
+        ProtectionReport.getInstance().recordVmSignatures(verified);
+        ProtectionReport.getInstance().setVmCoverage(
+                programs.size(), programs.size(), verified.size(), 0, 0);
         prepared = true;
         LogUtils.info("Explicit high-value VM4 prepared before DPT extraction: %d method(s)",
                 programs.size());
@@ -124,10 +152,25 @@ public final class HighValueVmCoordinator {
 
     private static int prepareAutomaticMixed(File workspace, List<File> dexFiles, byte[] encKey)
             throws IOException {
-        AutomaticVmSelector.Selection selection = AutomaticVmSelector.select(dexFiles, fullCoverage);
-        MandatoryMethods.recordVm(selection.getVmRules());
-        MandatoryMethods.recordVm(selection.getVm4Rules());
+        AutomaticVmSelector.Selection selection;
+        try {
+            selection = AutomaticVmSelector.select(dexFiles, fullCoverage);
+        } catch (IOException | RuntimeException failure) {
+            if (autoCriticalStrict) {
+                throw new IOException("Strict auto-critical analysis failed", failure);
+            }
+            ProtectionReport.getInstance().addVmFallback("all",
+                    "automatic analyzer failed: " + failure.getMessage());
+            LogUtils.warn("Automatic critical analyzer failed; DPT fallback retained: %s",
+                    failure.getMessage());
+            prepared = true;
+            return 0;
+        }
+        lastAnalysis = selection.getAnalysis();
+        ProtectionReport.getInstance().setAutoCritical(lastAnalysis, autoCriticalStrict);
         if (selection.getSelectedCount() == 0) {
+            ProtectionReport.getInstance().addVmFallback("all",
+                    "no VM-safe eligible methods; every method stays on the DPT path");
             ProtectionReport.getInstance().setVmCoverage(
                     selection.getTotalCount(), selection.getEligibleCount(), 0,
                     selection.getEligibleCount(), Math.max(0,
@@ -184,6 +227,8 @@ public final class HighValueVmCoordinator {
                 vm4Programs.subList(vm4StartSize, vm4Programs.size()).clear();
                 nextVmId = vmIdBefore;
                 nextVm4Id = vm4IdBefore;
+                ProtectionReport.getInstance().addVmFallback(dex.getName(),
+                        automaticFailure.getMessage());
                 LogUtils.info("Automatic VM fallback for %s: %s", dex.getName(),
                         automaticFailure.getMessage());
             } finally {
@@ -212,9 +257,15 @@ public final class HighValueVmCoordinator {
         if (vm4Programs.isEmpty()) Files.deleteIfExists(vm4Payload.toPath());
         else HighValueVmFourLayerCodec.writeEncryptedPayload(vm4Payload, vm4Programs, encKey);
 
+        List<String> verified = new ArrayList<>();
+        verified.addAll(signatures(vmPrograms));
+        verified.addAll(signatures(vm4Programs));
+        MandatoryMethods.recordVmVerified(verified);
+        ProtectionReport.getInstance().recordVmSignatures(verified);
+
         prepared = true;
         int unsupported = Math.max(0, selection.getTotalCount() - selection.getEligibleCount());
-        int routed = selection.getSelectedCount();
+        int routed = vmPrograms.size() + vm4Programs.size();
         int totalMethods = selection.getTotalCount();
         int deferred = Math.max(0, selection.getEligibleCount() - routed);
         double coverage = totalMethods == 0 ? 0.0 : (routed * 100.0) / totalMethods;
