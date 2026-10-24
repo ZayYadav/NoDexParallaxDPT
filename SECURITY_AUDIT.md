@@ -121,9 +121,15 @@ section records the gate result.
   unsigned output.
 - `MandatoryMethodsTest` — DPT coverage passes, VM wildcard rule passes, missing method
   fails, empty list is rejected.
+- `SigningCompatibilityTest` — the default config serializes no `app_sign_sha256`
+  (any-certificate mode); an explicit pin is serialized for runtime verification.
+- Existing `CodeItemPayloadCryptoTest` covers AES-GCM round-trip, ciphertext/tag
+  tampering, and a wrong nonce size (bounds/validation).
 - Existing `OneWaySealTest` still covers already-protected input, leaked original DEX,
   keep-classes DEX, and secure deletion. The seal file remains readable as
   `ONE-WAY SEAL v1` and now records `seal_profile=one-way-v2` plus the report path.
+- CI additionally re-signs the sealed APK with a second, unrelated keystore and runs
+  `apksigner verify`, proving certificate-independence end to end.
 
 ## 8. Verification
 
