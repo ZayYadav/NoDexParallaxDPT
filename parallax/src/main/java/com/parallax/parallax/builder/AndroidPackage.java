@@ -10,7 +10,9 @@ import com.parallax.parallax.config.ShellConfig;
 import com.parallax.parallax.dex.HighValueVmCoordinator;
 import com.parallax.parallax.dex.JunkCodeGenerator;
 import com.parallax.parallax.elf.ReadElf;
+import com.parallax.parallax.hardening.MandatoryMethods;
 import com.parallax.parallax.hardening.OneWaySeal;
+import com.parallax.parallax.hardening.ProtectionReport;
 import com.parallax.parallax.model.Instruction;
 import com.parallax.parallax.model.MultiDexCode;
 import com.parallax.parallax.task.ThreadPool;
@@ -750,8 +752,12 @@ public abstract class AndroidPackage {
                 File extractedDexFile = new File(dexFile.getParent(), extractedDexName);
 
                 boolean obfuscate = !isSmaller();
-                List<Instruction> ret = DexUtils.extractAllMethods(dexFile, extractedDexFile, getPackageName(), isDumpCode(), obfuscate);
+                DexUtils.MethodStats stats = new DexUtils.MethodStats(MandatoryMethods.active());
+                List<Instruction> ret = DexUtils.extractAllMethods(dexFile, extractedDexFile, getPackageName(), isDumpCode(), obfuscate, stats);
                 instructionMap.put(dexNo, ret);
+                ProtectionReport.getInstance().addDptStats(stats.totalMethods,
+                        stats.protectedMethods, stats.excludedMethods,
+                        stats.deferredMethods, stats.duplicateCodeMethods);
 
                 File dexFileRightHashes = new File(dexFile.getParent(), FileUtils.getNewFileSuffix(dexFile.getName(),"dat"));
 
@@ -926,6 +932,17 @@ public abstract class AndroidPackage {
 
         String resultPath = signedPackageFile.exists() ? signedPackageFile.getAbsolutePath() : willSignPackageFile.getAbsolutePath();
         lastBuiltPackagePath = resultPath;
+
+        String pinnedSha256 = shellConfig.getAppSignSha256();
+        ProtectionReport.getInstance().recordSigning(
+                signResult,
+                pinnedSha256 != null,
+                pinnedSha256,
+                signResult
+                        ? "signed during protection; the output may be re-signed with any keystore"
+                        : (isSign()
+                        ? "signing was requested but failed"
+                        : "output left unsigned so it can be signed externally"));
 
         if (signResult && willSignPackageFile.exists()) {
             deleteIntermediate(willSignPackageFile);
@@ -1199,6 +1216,7 @@ public abstract class AndroidPackage {
     }
 
     public void protect() throws IOException {
+        MandatoryMethods.beginBuild();
         String path = "shell-files";
         File shellFiles = new File(FileUtils.getExecutablePath() + File.separator + path);
         if(!shellFiles.exists()) {

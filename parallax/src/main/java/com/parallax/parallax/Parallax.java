@@ -6,6 +6,7 @@ import com.parallax.parallax.builder.AndroidPackage;
 import com.parallax.parallax.builder.Apk;
 import com.parallax.parallax.config.Const;
 import com.parallax.parallax.dex.HighValueVmCoordinator;
+import com.parallax.parallax.hardening.MandatoryMethods;
 import com.parallax.parallax.util.*;
 
 import org.apache.commons.cli.CommandLine;
@@ -31,6 +32,7 @@ public class Parallax {
 
     private static final String MANIFEST_BUILD_KEY_ATTR = "Parallax-Build-Key";
     private static final String OPTION_HIGH_VALUE_METHODS = "high-value-methods";
+    private static final String OPTION_MANDATORY_METHODS = "mandatory-methods";
     private static String expectedSignSha256;
 
     public static void main(String[] args) {
@@ -131,6 +133,9 @@ public class Parallax {
         options.addOption(new Option(null, OPTION_HIGH_VALUE_METHODS, true,
                 "Move explicitly selected static primitive methods out of DEX into the encrypted native Parallax VM. "
                         + "Rules use canonical signatures such as Lcom/example/Security;->mix(III)I. APK only.\n"));
+        options.addOption(new Option(null, OPTION_MANDATORY_METHODS, true,
+                "Fail the build unless every canonical signature listed in this file is protected by the native VM "
+                        + "or the DPT method vault. One signature per line; # starts a comment. APK only.\n"));
         options.addOption(new Option(Const.OPTION_EXCLUDE_ABI, Const.OPTION_EXCLUDE_ABI_LONG, true, "Exclude specific ABIs (comma separated, e.g. x86,x86_64). \n"
                 + "Supported ABIs:\n"
                 + "- arm       (armeabi-v7a)\n"
@@ -141,9 +146,11 @@ public class Parallax {
         options.addOption(new Option(null, Const.OPTION_EXPECT_SIGN_LONG, true,
                 "Expected signing certificate SHA-256 for runtime pinning. Use when the APK will be re-signed after protection with your own keystore; the payload seal and runtime checks bind to this certificate instead of the temporary protection key.\n"));
         options.addOption(new Option(null, Const.OPTION_ONE_WAY_LONG, false,
-                "One-way seal: refuse already-protected inputs, forbid -K/--keep-classes, force signature "
-                        + "pinning and every runtime check, audit the output for original DEX bytes, and "
-                        + "securely erase protection workspaces. APK only.\n"));
+                "One-way seal: refuse already-protected inputs, forbid -K/--keep-classes, keep every runtime "
+                        + "check enabled, audit the output for original DEX bytes, write machine-readable and "
+                        + "human-readable security reports, and securely erase protection workspaces. The signing "
+                        + "certificate is NOT pinned unless you pass --verify-sign or --expect-sign, so the output "
+                        + "can be re-signed. APK only.\n"));
         options.addOption(new Option(null, Const.OPTION_DISABLE_FRIDA_DETECT_LONG, false, "Disable runtime Frida detection.\n"));
         options.addOption(new Option(null, Const.OPTION_DISABLE_CRC_DETECT_LONG, false, "Disable runtime libc .text CRC detection.\n"));
         options.addOption(new Option(null, Const.OPTION_DISABLE_ANTI_DEBUG_LONG, false, "Disable runtime anti-debug.\n"));
@@ -224,9 +231,18 @@ public class Parallax {
                 usage(options, "--one-way cannot be combined with --dump-code; it writes original bytecode to plaintext JSON files.");
                 return null;
             }
-            if (oneWaySeal && commandLine.hasOption(Const.OPTION_NO_SIGN_PACKAGE)) {
-                usage(options, "--one-way requires a signed APK because the runtime pins the signing certificate; remove -x/--no-sign.");
-                return null;
+            String mandatoryMethodsPath = commandLine.getOptionValue(OPTION_MANDATORY_METHODS);
+            if (mandatoryMethodsPath != null) {
+                if (!filePath.endsWith(".apk")) {
+                    usage(options, "--mandatory-methods is currently APK-only.");
+                    return null;
+                }
+                try {
+                    MandatoryMethods.load(new File(mandatoryMethodsPath));
+                } catch (IOException e) {
+                    usage(options, e.getMessage());
+                    return null;
+                }
             }
 
             if(filePath.endsWith(".apk")) {

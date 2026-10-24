@@ -5,6 +5,8 @@ import com.android.dex.ClassDef;
 import com.android.dex.Code;
 import com.android.dex.Dex;
 import com.android.dex.DexException;
+import com.android.dex.MethodId;
+import com.android.dex.ProtoId;
 import com.android.tools.smali.dexlib2.DexFileFactory;
 import com.android.tools.smali.dexlib2.Opcodes;
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
@@ -18,6 +20,7 @@ import com.android.tools.smali.dexlib2.rewriter.TypeRewriter;
 import com.parallax.parallax.config.ProtectRules;
 import com.parallax.parallax.config.ShellConfig;
 import com.parallax.parallax.dex.ReflectionClinitInjector;
+import com.parallax.parallax.hardening.MandatoryMethods;
 import com.parallax.parallax.model.Instruction;
 
 import org.apache.commons.lang3.tuple.ImmutablePair;
@@ -231,6 +234,23 @@ public class DexUtils {
     }
 
     /**
+     * Aggregated DPT extraction counters for the build report and mandatory-method gate.
+     */
+    public static final class MethodStats {
+        public int totalMethods;
+        public int protectedMethods;
+        public int excludedMethods;
+        public int deferredMethods;
+        public int duplicateCodeMethods;
+        public final boolean collectSignatures;
+        public final Set<String> protectedSignatures = new HashSet<>();
+
+        public MethodStats(boolean collectSignatures) {
+            this.collectSignatures = collectSignatures;
+        }
+    }
+
+    /**
      * Extract all methods code
      * @param dexFile dex input path
      * @param outDexFile dex output path
@@ -241,6 +261,15 @@ public class DexUtils {
                                                       String packageName,
                                                       boolean dumpCode,
                                                       boolean smaller) {
+        return extractAllMethods(dexFile, outDexFile, packageName, dumpCode, smaller, null);
+    }
+
+    public static List<Instruction> extractAllMethods(File dexFile,
+                                                      File outDexFile,
+                                                      String packageName,
+                                                      boolean dumpCode,
+                                                      boolean smaller,
+                                                      MethodStats stats) {
         List<Instruction> instructionList = new ArrayList<>();
         Dex dex = null;
         RandomAccessFile randomAccessFile = null;
@@ -256,34 +285,54 @@ public class DexUtils {
             saveCodeOffAppear(dex, dexNumber);
 
             for (ClassDef classDef : classDefs) {
-                // Skip exclude classes name
-                if(ProtectRules.getInstance().matchRules(classDef.toString())) {
-                    continue;
-                }
-
+                boolean excluded = ProtectRules.getInstance().matchRules(classDef.toString());
                 if(classDef.getClassDataOffset() == 0) {
                     LogUtils.noisy("class '%s' data offset is zero", classDef.toString());
                     continue;
                 }
 
+                ClassData classData = dex.readClassData(classDef);
+                ClassData.Method[] methods = classData.allMethods();
+                if (stats != null) {
+                    stats.totalMethods += methods.length;
+                    if (excluded) {
+                        stats.excludedMethods += methods.length;
+                    }
+                }
+                // Skip exclude classes name
+                if(excluded) {
+                    continue;
+                }
+
                 JSONObject classJSONObject = new JSONObject();
                 JSONArray classJSONArray = new JSONArray();
-                ClassData classData = dex.readClassData(classDef);
 
                 String className = dex.typeNames().get(classDef.getTypeIndex());
                 String humanizeTypeName = TypeUtils.getHumanizeTypeName(className);
 
-                ClassData.Method[] methods = classData.allMethods();
                 for (ClassData.Method method : methods) {
                     if(getCodeOffAppearCount(dexNumber, method.getCodeOffset()) > 1) {
                         LogUtils.noisy("codeoff 0x%x appear many times", method.getCodeOffset());
+                        if (stats != null) {
+                            stats.duplicateCodeMethods++;
+                        }
                         continue;
                     }
 
                     Instruction instruction = extractMethod(dex, randomAccessFile, classDef, method, smaller);
                     if(instruction != null) {
                         instructionList.add(instruction);
+                        if (stats != null) {
+                            stats.protectedMethods++;
+                            if (stats.collectSignatures && MandatoryMethods.active()) {
+                                String signature = methodSignature(dex, classDef, method);
+                                stats.protectedSignatures.add(signature);
+                                MandatoryMethods.recordDpt(signature);
+                            }
+                        }
                         putToJSON(classJSONArray, instruction);
+                    } else if (stats != null) {
+                        stats.deferredMethods++;
                     }
                 }
 
@@ -301,6 +350,28 @@ public class DexUtils {
         }
 
         return instructionList;
+    }
+
+    /**
+     * Canonical signature {@code Lclass;->name(Params)Return} used by VM rules and the
+     * mandatory-method gate.
+     */
+    public static String methodSignature(Dex dex, ClassDef classDef, ClassData.Method method) {
+        MethodId methodId = dex.methodIds().get(method.getMethodIndex());
+        ProtoId protoId = dex.protoIds().get(methodId.getProtoIndex());
+        StringBuilder signature = new StringBuilder();
+        signature.append(dex.typeNames().get(classDef.getTypeIndex()))
+                .append("->")
+                .append(dex.strings().get(methodId.getNameIndex()))
+                .append('(');
+        int parametersOffset = protoId.getParametersOffset();
+        if (parametersOffset != 0) {
+            for (short typeIndex : dex.readTypeList(parametersOffset).getTypes()) {
+                signature.append(dex.typeNames().get(typeIndex));
+            }
+        }
+        signature.append(')').append(dex.typeNames().get(protoId.getReturnTypeIndex()));
+        return signature.toString();
     }
 
     private static void dumpJSON(String packageName, File originFile, JSONArray array){

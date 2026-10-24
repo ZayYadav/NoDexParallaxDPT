@@ -68,12 +68,18 @@ usage: java -jar parallax.jar [option] -f <package_file>
  -vs,--verify-sign           Enable runtime app signature verification.
                              The certificate SHA-256 is computed
                              automatically from the signing keystore.
- -x,--no-sign                Do not sign package.
+ -x,--no-sign                Do not sign package. Allowed with --one-way so the
+                             output can be signed externally.
     --one-way                One-way seal: refuse already-protected inputs, forbid
                              -K/--keep-classes, force every runtime integrity check,
-                             audit the output for original DEX bytes, and securely
-                             erase protection workspaces. Any signing certificate is
+                             audit the output for original DEX bytes, write JSON and
+                             human-readable security reports, and securely erase
+                             protection workspaces. Any signing certificate is
                              accepted by default. APK only.
+    --mandatory-methods <arg> Fail the build unless every canonical signature listed
+                             in this file is protected by the native VM or the DPT
+                             method vault. One signature per line; # starts a
+                             comment. APK only.
     --expect-sign <sha256>   Pin the certificate that will sign the APK *after*
                              protection (64 hex chars, no colons). Use this when you
                              protect first and re-sign with your own keystore later.
@@ -120,8 +126,20 @@ usage: java -jar parallax.jar [option] -f <package_file>
   re-signed with any keystore;
 - audits the finished APK and aborts if any original `classes*.dex` header or digest is
   still present in any entry;
+- writes `<output>.security.json` and `<output>.security.txt` with the input/output
+  hashes, signing mode, VM/DPT coverage, deferred methods and every audit result;
 - overwrites and erases the workspace and every intermediate artifact;
 - writes `<output>.oneway` with the input/output SHA-256 identities for auditing.
+
+`--mandatory-methods <file>` is a fail-closed gate for methods you consider critical.
+Each line is a canonical signature such as
+`Lcom/example/Security;->deriveKey(Ljava/lang/String;)[B`; the build fails if that
+method is covered by neither the native VM nor the DPT vault.
+
+```shell
+java -jar parallax.jar -f app.apk --one-way \
+    --mandatory-methods critical-methods.txt -o out
+```
 
 ```shell
 java -jar parallax.jar -f app.apk --one-way -o out

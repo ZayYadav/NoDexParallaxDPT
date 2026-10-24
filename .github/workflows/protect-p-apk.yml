@@ -247,7 +247,21 @@ jobs:
           SEALED=$(find "$OUT_DIR" -type f -name '*.apk' -size +0c | sort | head -n1)
           test -n "$SEALED"
           test -s "$SEALED.oneway"
+          test -s "$SEALED.security.json"
+          test -s "$SEALED.security.txt"
+          grep -q '"certificate_pinned": false' "$SEALED.security.json"
           unzip -t "$SEALED" >/dev/null
+
+          # The sealed APK must accept a completely different signing certificate.
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          ALT_JKS="$RUNNER_TEMP/alt-signing.jks"
+          keytool -genkeypair -keystore "$ALT_JKS" -storepass changeit -keypass changeit \
+            -alias alt -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname "CN=Parallax CI" >/dev/null 2>&1
+          "$BUILD_TOOLS/apksigner" sign --ks "$ALT_JKS" --ks-pass pass:changeit \
+            --key-pass pass:changeit --ks-key-alias alt \
+            --out "$RUNNER_TEMP/resigned.apk" "$SEALED"
+          "$BUILD_TOOLS/apksigner" verify "$RUNNER_TEMP/resigned.apk"
 
           if unzip -Z1 "$SEALED" | grep -Eq '^classes[2-9][0-9]*\.dex$'; then
             echo "One-way output still contains keep-classes dex files" >&2
@@ -276,6 +290,8 @@ jobs:
           echo "### One-way seal" >> "$GITHUB_STEP_SUMMARY"
           echo "- Sealed APK: $(basename "$SEALED")" >> "$GITHUB_STEP_SUMMARY"
           echo "- Sidecar: $(basename "$SEALED").oneway" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Security report: $(basename "$SEALED").security.json" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Re-signed with a second certificate and verified" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify protected startup bootstrap wiring
         shell: bash

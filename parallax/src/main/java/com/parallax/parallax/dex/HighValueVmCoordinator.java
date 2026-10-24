@@ -1,6 +1,8 @@
 package com.parallax.parallax.dex;
 
 import com.parallax.parallax.config.Const;
+import com.parallax.parallax.hardening.MandatoryMethods;
+import com.parallax.parallax.hardening.ProtectionReport;
 import com.parallax.parallax.util.LogUtils;
 
 import java.io.File;
@@ -107,6 +109,9 @@ public final class HighValueVmCoordinator {
         if (programs.isEmpty()) {
             throw new IOException("High-value VM was enabled but no methods were converted");
         }
+        MandatoryMethods.recordVm(rules);
+        ProtectionReport.getInstance().setVmCoverage(
+                programs.size(), programs.size(), programs.size(), 0, 0);
 
         File assets = ensureAssets(workspace);
         HighValueVmFourLayerCodec.writeEncryptedPayload(new File(assets, VM4_ASSET), programs, encKey);
@@ -120,7 +125,13 @@ public final class HighValueVmCoordinator {
     private static int prepareAutomaticMixed(File workspace, List<File> dexFiles, byte[] encKey)
             throws IOException {
         AutomaticVmSelector.Selection selection = AutomaticVmSelector.select(dexFiles, fullCoverage);
+        MandatoryMethods.recordVm(selection.getVmRules());
+        MandatoryMethods.recordVm(selection.getVm4Rules());
         if (selection.getSelectedCount() == 0) {
+            ProtectionReport.getInstance().setVmCoverage(
+                    selection.getTotalCount(), selection.getEligibleCount(), 0,
+                    selection.getEligibleCount(), Math.max(0,
+                            selection.getTotalCount() - selection.getEligibleCount()));
             prepared = true;
             LogUtils.info("Automatic VM routing: no safe eligible methods; normal DPT path retained.");
             return 0;
@@ -184,6 +195,10 @@ public final class HighValueVmCoordinator {
 
         int total = vmPrograms.size() + vm4Programs.size();
         if (total == 0) {
+            ProtectionReport.getInstance().setVmCoverage(
+                    selection.getTotalCount(), selection.getEligibleCount(), 0,
+                    selection.getEligibleCount(), Math.max(0,
+                            selection.getTotalCount() - selection.getEligibleCount()));
             prepared = true;
             LogUtils.info("Automatic VM routing safely fell back to normal DPT for all candidates.");
             return 0;
@@ -203,6 +218,8 @@ public final class HighValueVmCoordinator {
         int totalMethods = selection.getTotalCount();
         int deferred = Math.max(0, selection.getEligibleCount() - routed);
         double coverage = totalMethods == 0 ? 0.0 : (routed * 100.0) / totalMethods;
+        ProtectionReport.getInstance().setVmCoverage(
+                totalMethods, selection.getEligibleCount(), routed, deferred, unsupported);
         LogUtils.info(
                 "Automatic VM routing complete: VM=%d VM4=%d routed=%d eligible=%d deferred=%d total=%d unsupported=%d coverage=%.1f%%",
                 vmPrograms.size(), vm4Programs.size(), routed,

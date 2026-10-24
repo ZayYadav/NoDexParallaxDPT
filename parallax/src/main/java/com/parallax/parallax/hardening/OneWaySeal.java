@@ -65,6 +65,16 @@ public final class OneWaySeal {
 
             try {
                 audit(output);
+                ProtectionReport report = ProtectionReport.getInstance();
+                report.addAudit("input-not-already-protected", true,
+                        "input seals were checked before protection started");
+                report.addAudit("single-bootstrap-dex", true,
+                        "only classes.dex remains; no keep-classes dex");
+                report.addAudit("original-dex-bytes", true,
+                        "full entry scan found no original DEX header or exact DEX blob");
+                report.addAudit("shell-markers", true,
+                        "encrypted config, method vault and native loader are present");
+                report.writeReports(output);
                 writeSeal(output);
             } catch (IOException failure) {
                 secureDelete(output);
@@ -168,6 +178,9 @@ public final class OneWaySeal {
             }
             seal.append("output=").append(output.getAbsolutePath()).append('\n');
             seal.append("output_sha256=").append(outputSha256).append('\n');
+            seal.append("seal_profile=one-way-v2\n");
+            seal.append("security_report=").append(output.getAbsolutePath())
+                    .append(ProtectionReport.JSON_SUFFIX).append('\n');
             seal.append("checks=already-protected,keep-classes,original-dex-bytes,shell-markers\n");
 
             File sealFile = new File(output.getAbsolutePath() + Const.ONE_WAY_SEAL_SUFFIX);
@@ -209,6 +222,8 @@ public final class OneWaySeal {
                 throw new IOException("One-way seal: input APK has no classes*.dex files");
             }
             String inputSha256 = sha256(input);
+            ProtectionReport.getInstance().begin(input.getAbsolutePath(), inputSha256,
+                    "one-way-v2", dexHashes);
             LogUtils.info("One-way seal armed: %s (%d DEX file(s))", input.getAbsolutePath(), dexHeaders.size());
             return new Session(input.getAbsolutePath(), inputSha256, dexHashes, dexHeaders);
         }

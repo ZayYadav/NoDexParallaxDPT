@@ -4,6 +4,7 @@ import com.android.apksigner.ApkSignerTool;
 import com.parallax.parallax.Parallax;
 import com.parallax.parallax.config.Const;
 import com.parallax.parallax.config.ShellConfig;
+import com.parallax.parallax.hardening.MandatoryMethods;
 import com.parallax.parallax.res.ApkManifestEditor;
 import com.parallax.parallax.util.CryptoUtils;
 import com.parallax.parallax.util.FileUtils;
@@ -487,6 +488,7 @@ public class Apk extends AndroidPackage {
     public void protect() throws IOException {
         super.protect();
         process(this);
+        MandatoryMethods.verify();
         if (oneWaySession != null) {
             oneWaySession.finish(getLastBuiltPackagePath());
         }
