@@ -82,25 +82,8 @@ bool decryptRuntimeBitcode() {
     memcpy(target, plain, size);
     free(plain);
 
-    bool executable = mprotect(reinterpret_cast<void *>(mapStart), mapSize,
-                               PROT_READ | PROT_EXEC) == 0;
-    if (!executable) {
-        auto *decrypted = static_cast<uint8_t *>(malloc(mapSize));
-        if (decrypted == nullptr) {
-            return false;
-        }
-        memcpy(decrypted, reinterpret_cast<const void *>(mapStart), mapSize);
-        auto *rwx = static_cast<uint8_t *>(mmap(
-                reinterpret_cast<void *>(mapStart), mapSize,
-                PROT_READ | PROT_WRITE | PROT_EXEC,
-                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
-        if (rwx != MAP_FAILED) {
-            memcpy(rwx, decrypted, mapSize);
-            executable = true;
-        }
-        free(decrypted);
-    }
-    if (!executable) {
+    if (mprotect(reinterpret_cast<void *>(mapStart), mapSize,
+                 PROT_READ | PROT_EXEC) != 0) {
         return false;
     }
 
