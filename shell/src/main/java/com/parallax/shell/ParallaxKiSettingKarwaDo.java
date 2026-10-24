@@ -133,6 +133,10 @@ public final class ParallaxKiSettingKarwaDo extends Application
             if (!temp.renameTo(out)) {
                 throw new IllegalStateException("cannot publish shell library atomically");
             }
+            out.setReadOnly();
+            if (out.canWrite()) {
+                throw new IllegalStateException("cannot make shell library read-only");
+            }
             return out;
         } catch (Exception e) {
             throw new IllegalStateException("cannot extract shell library", e);
