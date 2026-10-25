@@ -28,7 +28,6 @@ final class ParallaxBhaiya {
     // native entry point on the dynamically registered bootstrap class avoids a
     // class-name-bound JNI symbol on this class, so R8 may deterministically map it to
     // Parallax7 and the later shell-package rename remains safe.
-    private static final int NATIVE_ROOT = 1;
     private static final int NATIVE_DEBUGGABLE = 1 << 1;
     private static final int NATIVE_TRACER = 1 << 2;
     private static final int NATIVE_HOOK_FRAMEWORK = 1 << 3;
@@ -49,7 +48,7 @@ final class ParallaxBhaiya {
         if (Global.sProtectionBlockReason != CLEAR) {
             return Global.sProtectionBlockReason;
         }
-        if (ParallaxHuYaarBhai.isRootedDevice()) return block(ROOT);
+        // Root alone does not block; all other device/runtime checks still apply.
         if (isVirtualEnvironment()) return block(VIRTUAL);
         if (isJavaHookEnvironment()) return block(DEBUG_OR_TAMPER);
         if (isDebuggerOrDebuggable()) return block(DEBUG_OR_TAMPER);
@@ -73,7 +72,6 @@ final class ParallaxBhaiya {
             // securityStatus is registered through the configured JNI bootstrap class,
             // so it survives both R8 class mapping and the per-APK shell package rename.
             int flags = ParallaxKiSettingKarwaDo.securityStatus(null);
-            if ((flags & NATIVE_ROOT) != 0) return block(ROOT);
             if ((flags & (NATIVE_DEBUGGABLE
                     | NATIVE_TRACER
                     | NATIVE_HOOK_FRAMEWORK
