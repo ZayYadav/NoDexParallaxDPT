@@ -403,9 +403,12 @@ static bool verifyProtectedDexPayload(JNIEnv *env, const char *appSignature) {
 
 PARALLAX_ENCRYPT jint securityStatus(JNIEnv *env, jclass, jobject context) {
     jint result = getSecurityRiskState();
+    // Root alone is permitted. Keep detecting it without setting a blocking
+    // security flag; the debugger, hook, tamper, and signature checks below stay active.
     if (detectRootEnvironment()) {
-        result |= SECURITY_ROOT;
+        DLOGI("root environment detected (allowed)");
     }
+    result &= ~SECURITY_ROOT;
     if (isApplicationDebuggable(env, context)) {
         result |= SECURITY_DEBUGGABLE;
     }
