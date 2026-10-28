@@ -553,6 +553,9 @@ public final class HighValueVmTransformer {
             if (isVmSwitch(i.getOpcode())) hasSwitch = true;
             address += i.getCodeUnits();
         }
+        if (intArray && hasSwitch) {
+            throw unsupported(signature, "int[] switch needs object-aware register relocation");
+        }
         if (intArray) {
             int arrayRegister = registerCount - 1;
             boolean arrayOperation = false;
@@ -573,12 +576,8 @@ public final class HighValueVmTransformer {
                         throw unsupported(signature, "int[] accesses need original array register");
                     }
                     arrayOperation = true;
-                } else if (opcode == Opcode.MOVE_OBJECT || opcode == Opcode.MOVE_OBJECT_FROM16
-                        || opcode == Opcode.MOVE_OBJECT_16) {
-                    throw unsupported(signature, "array aliases not yet handled");
-                } else if (opcode == Opcode.CONST_4
-                        && ((OneRegisterInstruction) instruction).getRegisterA() == arrayRegister) {
-                    throw unsupported(signature, "array register reassignment is unsafe");
+                } else if (arrayRegisterUsedAsPrimitive(instruction, arrayRegister)) {
+                    throw unsupported(signature, "array reference used as a primitive register");
                 }
             }
             if (!arrayOperation) {
@@ -640,6 +639,30 @@ public final class HighValueVmTransformer {
                 parameterRegisters, parameterTypes, returnType, uplift, signature, ops);
     }
 
+
+    /** A JNI reference must never be treated as a numeric VM register. */
+    static boolean arrayRegisterUsedAsPrimitive(Instruction i, int arrayRegister) {
+        Opcode op = i.getOpcode();
+        if (op == Opcode.ARRAY_LENGTH || op == Opcode.AGET || op == Opcode.APUT) return false;
+        if (op == Opcode.NOP || op == Opcode.RETURN_VOID
+                || op == Opcode.GOTO || op == Opcode.GOTO_16 || op == Opcode.GOTO_32) return false;
+        if (op == Opcode.MOVE_OBJECT || op == Opcode.MOVE_OBJECT_FROM16
+                || op == Opcode.MOVE_OBJECT_16 || isVmSwitch(op) || isVmSwitchPayload(op)) return true;
+        String name = op.name();
+        if (name.contains("WIDE") || name.contains("LONG") || name.contains("FLOAT")
+                || name.contains("DOUBLE")) return true;
+        if (i instanceof ThreeRegisterInstruction) {
+            ThreeRegisterInstruction x = (ThreeRegisterInstruction) i;
+            return x.getRegisterA() == arrayRegister || x.getRegisterB() == arrayRegister
+                    || x.getRegisterC() == arrayRegister;
+        }
+        if (i instanceof TwoRegisterInstruction) {
+            TwoRegisterInstruction x = (TwoRegisterInstruction) i;
+            return x.getRegisterA() == arrayRegister || x.getRegisterB() == arrayRegister;
+        }
+        return i instanceof OneRegisterInstruction
+                && ((OneRegisterInstruction) i).getRegisterA() == arrayRegister;
+    }
 
     private static boolean isVmSwitch(Opcode op) {
         return op == Opcode.PACKED_SWITCH || op == Opcode.SPARSE_SWITCH;

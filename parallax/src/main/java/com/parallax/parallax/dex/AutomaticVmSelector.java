@@ -241,9 +241,8 @@ final class AutomaticVmSelector {
             } else if (intArray && (opcode == Opcode.MOVE_OBJECT
                     || opcode == Opcode.MOVE_OBJECT_FROM16
                     || opcode == Opcode.MOVE_OBJECT_16)) return null;
-            else if (intArray && opcode == Opcode.CONST_4
-                    && ((OneRegisterInstruction)instruction).getRegisterA() == arrayRegister)
-                    return null;
+            else if (intArray && HighValueVmTransformer.arrayRegisterUsedAsPrimitive(
+                    instruction, arrayRegister)) return null;
             else if (!isSupported(opcode)) return null;
             if ((opcode == Opcode.PACKED_SWITCH || opcode == Opcode.SPARSE_SWITCH)
                     && registers == 255) return null;
