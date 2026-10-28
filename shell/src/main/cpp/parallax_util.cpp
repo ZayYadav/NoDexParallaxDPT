@@ -630,21 +630,6 @@ bool loadMapSpans(std::vector<MapSpan> &out) {
     return true;
 }
 
-bool spanContaining(const std::vector<MapSpan> &spans,
-                    const uint8_t *address,
-                    size_t length,
-                    MapSpan *out) {
-    const uintptr_t target = reinterpret_cast<uintptr_t>(address);
-    for (const auto &span: spans) {
-        if (target >= span.start && target < span.end
-            && length <= static_cast<size_t>(span.end - target)) {
-            *out = span;
-            return true;
-        }
-    }
-    return false;
-}
-
 } // namespace
 
 ForeignDexScanResult scanForProtectedDexCopies() {

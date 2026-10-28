@@ -52,3 +52,21 @@ authorization decisions on a trusted backend.
 
 Tests: `./gradlew :parallax:test`. The Android integration build workflows
 also run on pushes to `hard/**` branches.
+
+
+## Native VM max-coverage v4
+
+Full one-way mode now includes verifier-safe **instance integer/void methods** that
+never access the object receiver (they use only the primitive Dalvik opcode set).
+The receiver is represented by an unused integer placeholder inside the VM.
+This does **not** make arbitrary instance/object methods eligible: fields, object
+references, allocations, calls, arrays, monitors and try/catch still need an
+expanded compiler/interpreter and remain outside this conservative subset.
+
+Full-coverage selection also considers methods with 2+ instructions and can
+route up to 3000 methods, with separate conservative payload size budgets for
+native VM and VM4. Converted method bodies are replaced with tiny DEX stubs;
+the native VM program, not the original Dalvik method, executes at runtime.
+Coverage remains measurable via the security report, and using a minimum
+percentage makes the build fail if conversion is insufficient. No local
+obfuscator can guarantee that an expert cannot reconstruct equivalent logic.

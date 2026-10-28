@@ -22,6 +22,7 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethod;
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11x;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11n;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction12x;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22x;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31i;
@@ -447,14 +448,29 @@ public final class HighValueVmTransformer {
 
     static Program compile(int methodId, String signature, Method method) throws IOException {
         int flags = method.getAccessFlags();
-        if ((flags & AccessFlags.STATIC.getValue()) == 0) throw unsupported(signature, "method must be static");
+        // Pure integer instance methods also qualify. Their unused object receiver is
+        // represented by an integer zero in the VM register file. Methods referencing
+        // 'this' require object opcodes, which are not in the compiler's safe subset.
+        boolean instance = (flags & AccessFlags.STATIC.getValue()) == 0;
         if ((flags & (AccessFlags.NATIVE.getValue() | AccessFlags.ABSTRACT.getValue())) != 0
                 || "<init>".equals(method.getName()) || "<clinit>".equals(method.getName())) {
             throw unsupported(signature, "native/abstract/constructor methods are not eligible");
         }
-        if (method.getParameterTypes().size() > 4) throw unsupported(signature, "maximum four parameters");
+        if (method.getParameterTypes().size() > (instance ? 3 : 4)) {
+            throw unsupported(signature, "maximum four VM argument slots (including receiver)");
+        }
+        if (instance) {
+            if (!("I".equals(method.getReturnType()) || "V".equals(method.getReturnType()))) {
+                throw unsupported(signature, "instance VM currently supports int/void return only");
+            }
+            for (CharSequence type : method.getParameterTypes()) {
+                if (!"I".contentEquals(type)) {
+                    throw unsupported(signature, "instance VM currently supports int parameters only");
+                }
+            }
+        }
 
-        int parameterRegisters = 0;
+        int parameterRegisters = instance ? 1 : 0;
         int parameterTypes = 0;
         boolean hasLongParam = false;
         boolean hasFloatParam = false;
@@ -469,7 +485,7 @@ public final class HighValueVmTransformer {
             else if ("D".equals(type)) { kind = 3; width = 2; hasDoubleParam = true; }
             else throw unsupported(signature, "v2 accepts only int, long, float or double parameters");
             parameterRegisters += width;
-            parameterTypes |= kind << (i * 2);
+            parameterTypes |= kind << ((i + (instance ? 1 : 0)) * 2);
         }
 
         String returnTypeName = method.getReturnType().toString();
@@ -510,7 +526,8 @@ public final class HighValueVmTransformer {
             ops.add(translate(signature, i, address, addressToIndex));
             address += i.getCodeUnits();
         }
-        return new Program(methodId, registerCount, method.getParameterTypes().size(),
+        return new Program(methodId, registerCount,
+                method.getParameterTypes().size() + (instance ? 1 : 0),
                 parameterRegisters, parameterTypes, returnType, uplift, signature, ops);
     }
 
@@ -693,7 +710,8 @@ public final class HighValueVmTransformer {
     }
 
     private static Method rewriteAsTrampoline(Method method, int methodId, String bridgeClassSig) {
-        int params = method.getParameterTypes().size();
+        boolean instance = (method.getAccessFlags() & AccessFlags.STATIC.getValue()) == 0;
+        int params = method.getParameterTypes().size() + (instance ? 1 : 0);
         String returnType = method.getReturnType().toString();
         boolean hasLongParam = false;
         boolean hasIntParam = false;
@@ -717,7 +735,8 @@ public final class HighValueVmTransformer {
 
         int parameterRegisters = 0;
         List<String> bridgeParams = new ArrayList<>();
-        bridgeParams.add("I");
+        bridgeParams.add("I"); // native VM program id
+        if (instance) bridgeParams.add("I"); // receiver placeholder (never an object pointer)
         for (CharSequence type : method.getParameterTypes()) {
             String value = type.toString();
             parameterRegisters += ("J".equals(value) || "D".equals(value)) ? 2 : 1;
@@ -743,19 +762,26 @@ public final class HighValueVmTransformer {
                 bridgeClassSig, bridgeName, bridgeParams,
                 "V".equals(returnType) ? "V"
                         : (uplift ? "D" : (widened ? "J" : returnType)));
-        int callRegisters = (widened || uplift) ? 1 + params * 2 : 1 + parameterRegisters;
+        int callRegisters = (widened || uplift) ? 1 + params * 2
+                : 1 + parameterRegisters + (instance ? 1 : 0);
 
         List<Instruction> code = new ArrayList<>();
         int frame = uplift
                 ? 1 + parameterRegisters * 2 + params * 2
                 : 1 + parameterRegisters * 2;
         if (widened) frame = Math.max(frame, 1 + params * 2);
+        if (instance) frame += 2; // one outgoing receiver placeholder + incoming this
         if (("J".equals(returnType) || "D".equals(returnType) || widened || uplift)
                 && frame < 2) frame = 2;
-        int incomingBase = frame - parameterRegisters;
-        int destination = 1;
-        int offset = 0;
+        int incomingBase = frame - parameterRegisters - (instance ? 1 : 0);
+        int destination = instance ? 2 : 1;
+        int offset = instance ? 1 : 0;
         int temp = 1 + params * 2;
+        if (instance) {
+            // VM accepts an int zero in place of 'this'. Only instruction subsets
+            // which cannot access an object receiver are allowed into this path.
+            code.add(new ImmutableInstruction11n(Opcode.CONST_4, 1, 0));
+        }
         for (CharSequence type : method.getParameterTypes()) {
             boolean wide = "J".contentEquals(type) || "D".contentEquals(type);
             if (uplift) {

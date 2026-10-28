@@ -32,11 +32,14 @@ final class AutomaticVmSelector {
     static final int MAX_TOTAL_METHODS = 96;
     static final int MAX_VM4_METHODS = 32;
     static final int MIN_INSTRUCTIONS = 6;
+    static final int MIN_FULL_INSTRUCTIONS = 2;
     static final int MAX_INSTRUCTIONS = 128;
-    // Full-coverage mode stays below the native parser's 4096-program ceiling and keeps
-    // the sealed payload comfortably inside the 8 MiB classic-VM envelope.
-    static final int MAX_FULL_METHODS = 2000;
+    // Each native interpreter accepts at most 4096 programs; bound per-tier
+    // estimated bytecode size below the 8 MiB/16 MiB native payload envelopes.
+    static final int MAX_FULL_METHODS = 3000;
     static final int MAX_FULL_INSTRUCTIONS = 256;
+    static final int MAX_CLASSIC_VM_BUDGET = 6 * 1024 * 1024;
+    static final int MAX_VM4_BUDGET = 10 * 1024 * 1024;
 
     enum Tier { VM, VM4 }
 
@@ -119,9 +122,11 @@ final class AutomaticVmSelector {
         List<HighValueVmTransformer.Rule> vm4 = new ArrayList<>();
         int maxTotal = fullCoverage ? MAX_FULL_METHODS : MAX_TOTAL_METHODS;
         int maxVm4 = fullCoverage ? MAX_FULL_METHODS : MAX_VM4_METHODS;
-        int selected = Math.min(candidates.size(), maxTotal);
-        for (int i = 0; i < selected; i++) {
-            Candidate candidate = candidates.get(i);
+        int selected = 0;
+        long classicBudget = 0L;
+        long vm4Budget = 0L;
+        for (Candidate candidate : candidates) {
+            if (selected >= maxTotal) break;
             Tier tier;
             if (candidate.critical != null
                     && candidate.critical.getConfidence() == AutoCriticalAnalyzer.Confidence.HIGH
@@ -132,10 +137,18 @@ final class AutomaticVmSelector {
                         : classify(candidate.instructionCount, candidate.branchCount,
                         candidate.arithmeticCount, candidate.sensitiveName);
             }
-            if (tier == Tier.VM4 && vm4.size() < maxVm4) {
+            long classicCost = 256L + candidate.instructionCount * 16L;
+            long vm4Cost = 256L + candidate.instructionCount * 48L;
+            if (tier == Tier.VM4 && vm4.size() < maxVm4
+                    && (!fullCoverage || vm4Budget + vm4Cost <= MAX_VM4_BUDGET)) {
                 vm4.add(new HighValueVmTransformer.Rule(candidate.signature));
-            } else {
+                vm4Budget += vm4Cost;
+                selected++;
+            } else if (!fullCoverage || classicBudget + classicCost <= MAX_CLASSIC_VM_BUDGET) {
+                // VM4-eligible integer programs are also supported by classic VM.
                 vm.add(new HighValueVmTransformer.Rule(candidate.signature));
+                classicBudget += classicCost;
+                selected++;
             }
         }
         return new Selection(Collections.unmodifiableList(vm),
@@ -155,15 +168,15 @@ final class AutomaticVmSelector {
 
     private static Candidate inspect(Method method, boolean fullCoverage) {
         int flags = method.getAccessFlags();
-        if ((flags & AccessFlags.STATIC.getValue()) == 0) return null;
+        boolean instance = (flags & AccessFlags.STATIC.getValue()) == 0;
         if ((flags & (AccessFlags.NATIVE.getValue() | AccessFlags.ABSTRACT.getValue())) != 0) return null;
         if ("<init>".equals(method.getName()) || "<clinit>".equals(method.getName())) return null;
-        if (method.getParameterTypes().size() > 4) return null;
+        if (method.getParameterTypes().size() > (instance ? 3 : 4)) return null;
 
         boolean hasLong = false;
         boolean hasFloating = false;
         boolean classic = false;
-        int parameterRegisters = 0;
+        int parameterRegisters = instance ? 1 : 0;
         for (CharSequence type : method.getParameterTypes()) {
             char kind;
             if ("I".contentEquals(type)) kind = 'I';
@@ -171,6 +184,7 @@ final class AutomaticVmSelector {
             else if ("F".contentEquals(type)) kind = 'F';
             else if ("D".contentEquals(type)) kind = 'D';
             else return null;
+            if (instance && kind != 'I') return null;
             if (kind == 'J') hasLong = true;
             if (kind == 'F' || kind == 'D') hasFloating = true;
             if (kind != 'I') classic = true;
@@ -179,6 +193,7 @@ final class AutomaticVmSelector {
         String returnType = method.getReturnType().toString();
         if (!"I".equals(returnType) && !"J".equals(returnType) && !"V".equals(returnType)
                 && !"F".equals(returnType) && !"D".equals(returnType)) return null;
+        if (instance && !("I".equals(returnType) || "V".equals(returnType))) return null;
         if (hasLong && hasFloating) return null;
         if (!"I".equals(returnType) && !"V".equals(returnType)) classic = true;
         char valueType = classic ? 'J' : 'I';
@@ -200,7 +215,7 @@ final class AutomaticVmSelector {
             if (isArithmetic(opcode)) arithmeticCount++;
             if (instructionCount > maxInstructions) return null;
         }
-        if (instructionCount < MIN_INSTRUCTIONS) return null;
+        if (instructionCount < (fullCoverage ? MIN_FULL_INSTRUCTIONS : MIN_INSTRUCTIONS)) return null;
 
         String signature = signatureOf(method);
         boolean sensitive = hasSensitiveName(method);
