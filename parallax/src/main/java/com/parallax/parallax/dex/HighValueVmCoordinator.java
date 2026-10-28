@@ -98,15 +98,17 @@ public final class HighValueVmCoordinator {
         boolean explicit = isEnabled();
         File workspace = new File(Const.ROOT_OF_OUT_DIR, "parallaxOut-" + Const.RANDOM_DIR_NAME);
         if (!workspace.isDirectory()) {
-            if (explicit) throw new IOException("High-value VM workspace is not ready: " + workspace);
+            if (explicit || minimumVmCodePercent > 0) {
+                throw new IOException("VM coverage was required but DEX workspace is not ready: " + workspace);
+            }
             return 0;
         }
 
         File[] candidates = workspace.listFiles(file -> file.isFile()
                 && file.getName().matches("classes\\d*\\.dex"));
         if (candidates == null || candidates.length == 0) {
-            if (explicit) {
-                throw new IOException("High-value VM enabled but APK workspace contains no DEX files");
+            if (explicit || minimumVmCodePercent > 0) {
+                throw new IOException("VM coverage was required but APK workspace contains no DEX files");
             }
             return 0;
         }
@@ -172,7 +174,9 @@ public final class HighValueVmCoordinator {
         try {
             selection = AutomaticVmSelector.select(dexFiles, fullCoverage);
         } catch (IOException | RuntimeException failure) {
-            if (autoCriticalStrict) {
+            // A minimum VM byte threshold MUST NOT silently succeed after analyzer
+            // failure. Returning before the bytecode audit is a fail-open path.
+            if (autoCriticalStrict || minimumVmCodePercent > 0) {
                 throw new IOException("Strict auto-critical analysis failed", failure);
             }
             ProtectionReport.getInstance().addVmFallback("all",
@@ -251,6 +255,10 @@ public final class HighValueVmCoordinator {
                         automaticFailure.getMessage());
                 LogUtils.info("Automatic VM fallback for %s: %s", dex.getName(),
                         automaticFailure.getMessage());
+                if (autoCriticalStrict) {
+                    throw new IOException("Strict automatic VM conversion failed for "
+                            + dex.getName(), automaticFailure);
+                }
             } finally {
                 Files.deleteIfExists(original.toPath());
                 Files.deleteIfExists(vm4Rewritten.toPath());
