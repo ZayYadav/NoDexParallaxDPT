@@ -166,6 +166,10 @@ public final class HighValueVmTransformer {
     public static final int OP_DOUBLE_TO_INT = 104;
     public static final int OP_DOUBLE_TO_LONG = 105;
     public static final int OP_DOUBLE_TO_FLOAT = 106;
+    // JNI-backed int[] interpreter operations; PVM2 classic only.
+    public static final int OP_ARRAY_LENGTH = 107;
+    public static final int OP_AGET_INT = 108;
+    public static final int OP_APUT_INT = 109;
 
     private HighValueVmTransformer() {}
 
@@ -467,6 +471,8 @@ public final class HighValueVmTransformer {
         // represented by an integer zero in the VM register file. Methods referencing
         // 'this' require object opcodes, which are not in the compiler's safe subset.
         boolean instance = (flags & AccessFlags.STATIC.getValue()) == 0;
+        boolean intArray = !instance && method.getParameterTypes().size() == 1
+                && "[I".contentEquals(method.getParameterTypes().get(0));
         if ((flags & (AccessFlags.NATIVE.getValue() | AccessFlags.ABSTRACT.getValue())) != 0
                 || "<init>".equals(method.getName()) || "<clinit>".equals(method.getName())) {
             throw unsupported(signature, "native/abstract/constructor methods are not eligible");
@@ -495,7 +501,9 @@ public final class HighValueVmTransformer {
             String type = method.getParameterTypes().get(i).toString();
             int kind;
             int width;
-            if (isInt32Primitive(type)) { kind = 0; width = 1; }
+            if (isInt32Primitive(type) || (intArray && "[I".equals(type))) {
+                kind = 0; width = 1;
+            }
             else if ("J".equals(type)) { kind = 1; width = 2; hasLongParam = true; }
             else if ("F".equals(type)) { kind = 2; width = 1; hasFloatParam = true; }
             else if ("D".equals(type)) { kind = 3; width = 2; hasDoubleParam = true; }
@@ -512,6 +520,10 @@ public final class HighValueVmTransformer {
         else if ("F".equals(returnTypeName)) returnType = Program.RETURN_FLOAT;
         else if ("D".equals(returnTypeName)) returnType = Program.RETURN_DOUBLE;
         else throw unsupported(signature, "VM return must be supported primitive or void");
+        if (intArray && returnType != Program.RETURN_INT
+                && returnType != Program.RETURN_VOID) {
+            throw unsupported(signature, "int[] VM supports only int/void returns");
+        }
 
         boolean floating = hasFloatParam || hasDoubleParam
                 || returnType == Program.RETURN_FLOAT || returnType == Program.RETURN_DOUBLE;
@@ -540,6 +552,38 @@ public final class HighValueVmTransformer {
             insns.add(i);
             if (isVmSwitch(i.getOpcode())) hasSwitch = true;
             address += i.getCodeUnits();
+        }
+        if (intArray) {
+            int arrayRegister = registerCount - 1;
+            boolean arrayOperation = false;
+            for (Instruction instruction : insns) {
+                Opcode opcode = instruction.getOpcode();
+                if (opcode == Opcode.ARRAY_LENGTH) {
+                    TwoRegisterInstruction pair = (TwoRegisterInstruction) instruction;
+                    if (pair.getRegisterB() != arrayRegister
+                            || pair.getRegisterA() == arrayRegister) {
+                        throw unsupported(signature, "array-length must use unchanged int[] parameter");
+                    }
+                    arrayOperation = true;
+                } else if (opcode == Opcode.AGET || opcode == Opcode.APUT) {
+                    ThreeRegisterInstruction tri = (ThreeRegisterInstruction) instruction;
+                    if (tri.getRegisterB() != arrayRegister
+                            || tri.getRegisterA() == arrayRegister
+                            || tri.getRegisterC() == arrayRegister) {
+                        throw unsupported(signature, "int[] accesses need original array register");
+                    }
+                    arrayOperation = true;
+                } else if (opcode == Opcode.MOVE_OBJECT || opcode == Opcode.MOVE_OBJECT_FROM16
+                        || opcode == Opcode.MOVE_OBJECT_16) {
+                    throw unsupported(signature, "array aliases not yet handled");
+                } else if (opcode == Opcode.CONST_4
+                        && ((OneRegisterInstruction) instruction).getRegisterA() == arrayRegister) {
+                    throw unsupported(signature, "array register reassignment is unsafe");
+                }
+            }
+            if (!arrayOperation) {
+                throw unsupported(signature, "no JNI-supported array operations");
+            }
         }
         if (hasSwitch && registerCount == 255) {
             throw unsupported(signature, "switch needs an additional VM register");
@@ -638,6 +682,9 @@ public final class HighValueVmTransformer {
                                   Map<Integer, Integer> targets) throws IOException {
         Opcode op = i.getOpcode();
         switch (op) {
+            case ARRAY_LENGTH: return v(OP_ARRAY_LENGTH, a(i), b(i), 0, 0, 0);
+            case AGET: return three(OP_AGET_INT, i);
+            case APUT: return three(OP_APUT_INT, i);
             case NOP: return v(OP_NOP, 0, 0, 0, 0, 0);
             case CONST_4: case CONST_16: case CONST: case CONST_HIGH16:
                 return v(OP_CONST, a(i), 0, 0, lit(i), 0);
@@ -801,6 +848,28 @@ public final class HighValueVmTransformer {
     }
 
     private static Method rewriteAsTrampoline(Method method, int methodId, String bridgeClassSig) {
+        if ((method.getAccessFlags() & AccessFlags.STATIC.getValue()) != 0
+                && method.getParameterTypes().size() == 1
+                && "[I".contentEquals(method.getParameterTypes().get(0))) {
+            boolean returnsInt = "I".equals(method.getReturnType());
+            List<Instruction> code = new ArrayList<>();
+            code.add(new ImmutableInstruction22x(Opcode.MOVE_OBJECT_FROM16, 1, 2));
+            code.add(new ImmutableInstruction31i(Opcode.CONST, 0, methodId));
+            ImmutableMethodReference bridge = new ImmutableMethodReference(
+                    bridgeClassSig, returnsInt ? "hvai1" : "hvav1",
+                    Arrays.asList("I", "[I"), returnsInt ? "I" : "V");
+            code.add(new ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, 0, 2, bridge));
+            if (returnsInt) {
+                code.add(new ImmutableInstruction11x(Opcode.MOVE_RESULT, 0));
+                code.add(new ImmutableInstruction11x(Opcode.RETURN, 0));
+            } else {
+                code.add(new ImmutableInstruction10x(Opcode.RETURN_VOID));
+            }
+            return new ImmutableMethod(method.getDefiningClass(), method.getName(),
+                    method.getParameters(), method.getReturnType(), method.getAccessFlags(),
+                    method.getAnnotations(), method.getHiddenApiRestrictions(),
+                    new ImmutableMethodImplementation(3, code, null, null));
+        }
         boolean instance = (method.getAccessFlags() & AccessFlags.STATIC.getValue()) == 0;
         int params = method.getParameterTypes().size() + (instance ? 1 : 0);
         String returnType = method.getReturnType().toString();
