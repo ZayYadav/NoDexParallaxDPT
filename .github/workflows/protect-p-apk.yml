@@ -137,15 +137,20 @@ jobs:
           for SO in \
             executable/shell-files/libs/arm/ParallaxLover.so \
             executable/shell-files/libs/arm64/ParallaxLover.so; do
-            "$READELF" -S "$SO" | grep -Fq '.bitcode' || {
+            # Read first: grep -q on a pipe may SIGPIPE readelf under pipefail.
+            "$READELF" -SW "$SO" > "$RUNNER_TEMP/parallax-sections.txt"
+            "$READELF" -d "$SO" > "$RUNNER_TEMP/parallax-dynamic.txt"
+            "$READELF" -l "$SO" > "$RUNNER_TEMP/parallax-segments.txt"
+            grep -Fq '.bitcode' "$RUNNER_TEMP/parallax-sections.txt" || {
               echo "Encrypted runtime section is missing from $SO" >&2
+              cat "$RUNNER_TEMP/parallax-sections.txt" >&2
               exit 1
             }
-            "$READELF" -d "$SO" | grep -Fq 'INIT_ARRAY' || {
+            grep -Fq 'INIT_ARRAY' "$RUNNER_TEMP/parallax-dynamic.txt" || {
               echo "Native bootstrap constructor is missing from $SO" >&2
               exit 1
             }
-            if "$READELF" -l "$SO" | grep -Eq 'LOAD.*RWE'; then
+            if grep -Eq 'LOAD.*RWE' "$RUNNER_TEMP/parallax-segments.txt"; then
               echo "Writable-executable load segment found in $SO" >&2
               exit 1
             fi

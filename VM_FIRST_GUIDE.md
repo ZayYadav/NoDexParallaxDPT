@@ -38,6 +38,12 @@ Check `<output.apk>.security.json`:
 - `method_coverage.vm_minimum_instruction_byte_percent`
 - `audit.vm-dex-original-body-removal` (verified dispatch-stub count)
 
+Compatibility-v3 also uses linker-defined native .bitcode section addresses rather
+than opening the .so on disk (Android can load it from the APK), wipes the
+temporary plaintext method copy, avoids guessing DEX identity from size alone,
+and never modifies third-party dynamic DEX buffers. Full compatibility still
+needs device/OEM testing: ART hooks are private Android implementation details.
+
 The audit counts original Dalvik instruction bytes of methods with a code body.
 It is *not* the APK size saved or the proportion of all original app logic that
 cannot be reconstructed. Reversing native VM interpreter and VM programs remains

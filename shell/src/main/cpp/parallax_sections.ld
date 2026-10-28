@@ -8,9 +8,12 @@ SECTIONS
 {
   .bitcode ALIGN(0x4000) :
   {
-    *(.bitcode)
-    *(.bitcode.*)
+    /* Symbol addresses work even when Android loads this .so directly from APK. */
+    PROVIDE_HIDDEN(__parallax_bitcode_start = .);
+    KEEP(*(.bitcode))
+    KEEP(*(.bitcode.*))
     . = ALIGN(0x4000);
+    PROVIDE_HIDDEN(__parallax_bitcode_end = .);
   }
 }
 INSERT AFTER .text;

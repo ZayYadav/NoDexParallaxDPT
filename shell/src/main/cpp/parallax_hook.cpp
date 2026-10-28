@@ -13,6 +13,7 @@
 #include "parallax_hook.h"
 #include "parallax_risk.h"
 #include "parallax_util.h"
+#include "parallax_crypto.h"
 #include "bytehook.h"
 
 using namespace parallax;
@@ -103,18 +104,25 @@ static int resolveInMemoryDexIndex(const uint8_t *begin, size_t dexSize) {
         }
     }
 
-    // Size-only fallback is allowed only when it is unambiguous. The previous code picked
-    // the first same-sized DEX, which could restore instructions from the wrong multidex
-    // file and crash only when a later game class was first loaded.
-    int sizeMatch = -1;
-    int sizeMatches = 0;
-    for (size_t i = 0; i < dexFiles.size(); ++i) {
-        if (dexFiles[i].second == dexSize) {
-            sizeMatch = static_cast<int>(i);
-            sizeMatches++;
+    // ART may copy the DEX and rewrite its checksum/signature. Identify it
+    // by stable header/table bytes instead of a dangerous size-only guess.
+    // Never patch unrelated game/plugin DEX with the same length.
+    int stableMatch = -1;
+    int stableCount = 0;
+    constexpr size_t kStableOffset = 32;
+    constexpr size_t kStableEnd = 192;
+    if (dexSize >= kStableEnd && looksLikeDex(begin, dexSize)) {
+        for (size_t i = 0; i < dexFiles.size(); ++i) {
+            const uint8_t *candidate = dexFiles[i].first;
+            if (candidate != nullptr && dexFiles[i].second == dexSize
+                    && memcmp(candidate + kStableOffset, begin + kStableOffset,
+                              kStableEnd - kStableOffset) == 0) {
+                stableMatch = static_cast<int>(i);
+                ++stableCount;
+            }
         }
     }
-    return sizeMatches == 1 ? sizeMatch : -1;
+    return stableCount == 1 ? stableMatch : -1;
 }
 
 } // namespace
@@ -231,6 +239,8 @@ void patchMethod(uint8_t *begin,
             tmp[i] = static_cast<uint8_t>(enc[i] ^ ((xorKey >> shift) & 0xffu));
         }
         memcpy(realInsnsPtr, tmp.data(), restoreSize);
+        // Wipe the secondary plaintext copy once ART has the instructions.
+        secure_zero(tmp.data(), tmp.size());
     }
 }
 

@@ -593,15 +593,6 @@ struct MapSpan {
     bool dalvik;
 };
 
-struct ForeignDexRegion {
-    uint8_t *data;
-    size_t size;
-    std::array<uint8_t, 24> token;
-};
-
-std::mutex g_foreignDexMutex;
-std::vector<ForeignDexRegion> g_foreignDexRegions;
-
 bool loadMapSpans(std::vector<MapSpan> &out) {
     FILE *fp = fopen(AY_OBFUSCATE("/proc/self/maps"), "r");
     if (fp == nullptr) {
@@ -654,105 +645,41 @@ bool spanContaining(const std::vector<MapSpan> &spans,
     return false;
 }
 
-bool isTrackedForeignDex(uintptr_t address) {
-    for (const auto &region: g_foreignDexRegions) {
-        if (reinterpret_cast<uintptr_t>(region.data) == address) {
-            return true;
-        }
-    }
-    return false;
-}
-
-uint64_t nextScanSeed(const void *address) {
-    struct timespec now{};
-    (void) clock_gettime(CLOCK_MONOTONIC, &now);
-    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(address))
-           ^ static_cast<uint64_t>(now.tv_sec)
-           ^ (static_cast<uint64_t>(now.tv_nsec) << 19u)
-           ^ static_cast<uint64_t>(getpid())
-           ^ 0x94d049bb133111ebULL;
-}
-
-void fillPoisonToken(uint8_t out[24], uint64_t seed) {
-    for (size_t i = 0; i < 24; ++i) {
-        seed = poisonState(seed);
-        out[i] = static_cast<uint8_t>(seed);
-    }
-}
 } // namespace
 
-ForeignDexScanResult scanAndSabotageForeignDexBuffers() {
+ForeignDexScanResult scanForProtectedDexCopies() {
+    // Dynamically loaded engines and plugins own legitimate DEX buffers.
+    // Writing to their headers caused crashes. Only observe copied content.
+    const auto &owned = getInMemoryDexFiles();
+    if (owned.empty()) return ForeignDexScanResult::none;
     std::vector<MapSpan> spans;
-    if (!loadMapSpans(spans)) {
-        return ForeignDexScanResult::none;
-    }
+    if (!loadMapSpans(spans)) return ForeignDexScanResult::none;
 
-    std::lock_guard<std::mutex> guard(g_foreignDexMutex);
-    bool sabotaged = false;
-
-    // 1. Re-check buffers we already invalidated. A correct checksum/SHA-1 again means
-    //    someone repaired a copied DEX after we sabotaged it: that is a live dump attempt.
-    for (auto it = g_foreignDexRegions.begin(); it != g_foreignDexRegions.end();) {
-        MapSpan span{};
-        if (it->size < 32 || !spanContaining(spans, it->data, 32, &span)) {
-            it = g_foreignDexRegions.erase(it);
-            continue;
-        }
-        if (!headerLooksLikeDex(it->data)) {
-            // The buffer was freed, unmapped or reused: nothing left to protect.
-            it = g_foreignDexRegions.erase(it);
-            continue;
-        }
-        if (memcmp(it->data + 8, it->token.data(), 24) != 0) {
-            // Magic is still a DEX but the checksum/SHA-1 changed: someone re-validated
-            // a copy we had invalidated. That is a live dump attempt.
-            DLOGE("sabotaged in-memory DEX was repaired at %p",
-                  reinterpret_cast<void *>(it->data));
-            return ForeignDexScanResult::repaired;
-        }
-        fillPoisonToken(it->token.data(), nextScanSeed(it->data));
-        memcpy(it->data + 8, it->token.data(), 24);
-        ++it;
-    }
-
-    // 2. Locate copies that appeared after the last pass. Only the first page is probed,
-    //    because a dumped DEX starts at offset zero of its own buffer.
     constexpr size_t PROBE_BYTES = 4096;
+    constexpr size_t STABLE_OFFSET = 32;
+    constexpr size_t STABLE_END = 192;
     constexpr unsigned MAX_CANDIDATES = 96;
     unsigned scanned = 0;
     for (const auto &span: spans) {
-        if (span.dalvik || span.end - span.start < PROBE_BYTES) {
-            continue;
-        }
-        if (regionHoldsOwnedDexBuffer(span.start, span.end)) {
-            continue;
-        }
-        if (isTrackedForeignDex(span.start)) {
-            continue;
-        }
-        if (++scanned > MAX_CANDIDATES) {
-            break;
-        }
+        if (span.dalvik || span.end - span.start < PROBE_BYTES
+                || regionHoldsOwnedDexBuffer(span.start, span.end)) continue;
+        if (++scanned > MAX_CANDIDATES) break;
         if (!isMemReadable(reinterpret_cast<const void *>(span.start), PROBE_BYTES)) {
             continue;
         }
-        auto *data = reinterpret_cast<uint8_t *>(span.start);
-        if (!headerLooksLikeDex(data)) {
-            continue;
+        const auto *data = reinterpret_cast<const uint8_t *>(span.start);
+        if (!headerLooksLikeDex(data)) continue;
+        for (const auto &original: owned) {
+            if (original.first != nullptr && original.second >= STABLE_END
+                    && original.second <= span.end - span.start
+                    && memcmp(data + STABLE_OFFSET, original.first + STABLE_OFFSET,
+                              STABLE_END - STABLE_OFFSET) == 0) {
+                // ART also makes copies; never terminate on this signal alone.
+                return ForeignDexScanResult::suspected;
+            }
         }
-
-        ForeignDexRegion region{};
-        region.data = data;
-        region.size = static_cast<size_t>(span.end - span.start);
-        fillPoisonToken(region.token.data(), nextScanSeed(data));
-        memcpy(data + 8, region.token.data(), 24);
-        g_foreignDexRegions.push_back(region);
-        DLOGW("invalidated foreign in-memory DEX buffer at %p",
-              reinterpret_cast<void *>(data));
-        sabotaged = true;
     }
-
-    return sabotaged ? ForeignDexScanResult::sabotaged : ForeignDexScanResult::none;
+    return ForeignDexScanResult::none;
 }
 
 static int classes_dex_index(const char *filename) {

@@ -342,11 +342,11 @@ void *parallaxHardeningWatchdog(void *) {
         }
 
         static unsigned foreignDexTicks = 0;
-        if ((++foreignDexTicks & 7u) == 0u) {
-            const ForeignDexScanResult foreign =
-                    scanAndSabotageForeignDexBuffers();
-            if (foreign == ForeignDexScanResult::repaired) {
-                terminateProtectedProcess();
+        static bool possibleDexCopyReported = false;
+        if ((++foreignDexTicks & 7u) == 0u && !possibleDexCopyReported) {
+            if (scanForProtectedDexCopies() == ForeignDexScanResult::suspected) {
+                possibleDexCopyReported = true;
+                DLOGW("possible protected DEX copy observed (non-destructive)");
             }
         }
 

@@ -107,6 +107,14 @@ final class AutomaticVmSelector {
             }
         }
 
+        // Respect criticality tiers, but prioritize the longest supported methods
+        // inside each tier when native-VM capacity is limited in full-coverage mode.
+        if (fullCoverage) {
+            candidates.sort(Comparator
+                    .comparingInt((Candidate item) -> item.critical.getConfidence().rank())
+                    .thenComparing(Comparator.comparingInt((Candidate item) -> item.instructionCount).reversed())
+                    .thenComparing(Comparator.comparingInt((Candidate item) -> item.score).reversed()));
+        }
         List<HighValueVmTransformer.Rule> vm = new ArrayList<>();
         List<HighValueVmTransformer.Rule> vm4 = new ArrayList<>();
         int maxTotal = fullCoverage ? MAX_FULL_METHODS : MAX_TOTAL_METHODS;

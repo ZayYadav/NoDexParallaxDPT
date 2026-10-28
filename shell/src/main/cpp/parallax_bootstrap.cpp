@@ -1,6 +1,7 @@
 #include "parallax.h"
 #include "parallax_hook.h"
 #include "parallax_util.h"
+#include "parallax_crypto.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -8,47 +9,26 @@
 #include <sys/mman.h>
 
 extern uint8_t PARALLAX_UNKNOWN_DATA[];
+extern "C" {
+extern const uint8_t __parallax_bitcode_start[];
+extern const uint8_t __parallax_bitcode_end[];
+}
 
 namespace {
 
 bool decryptRuntimeBitcode() {
 #ifdef DECRYPT_BITCODE
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<const void *>(&decryptRuntimeBitcode), &info) == 0
-            || info.dli_fbase == nullptr) {
-        return false;
-    }
-
-    std::string soPath;
-    if (info.dli_fname != nullptr && info.dli_fname[0] != '\0') {
-        if (info.dli_fname[0] == '/') {
-            soPath.assign(info.dli_fname);
-        } else {
-            soPath = find_so_path(info.dli_fname);
-        }
-    }
-    if (soPath.empty()) {
-        soPath = find_so_path(SO_NAME);
-    }
-    if (soPath.empty()) {
-        return false;
-    }
-
-    Elf_Shdr section{};
-    get_elf_section(&section, soPath.c_str(), SECTION_NAME_BITCODE);
-    if (section.sh_size == 0) {
-        return false;
-    }
-
-    // sh_addr is the runtime virtual offset for an ET_DYN shared object. sh_offset is
-    // only a file offset and is not guaranteed to remain equal after linker/layout changes.
-    auto *target = reinterpret_cast<uint8_t *>(info.dli_fbase) + section.sh_addr;
-    const size_t size = static_cast<size_t>(section.sh_size);
-    if (size == 0) {
-        return false;
-    }
+    // Native libraries may be mapped directly from base.apk!/lib/.
+    // Never depend on resolving a physical installed .so pathname.
+    const uintptr_t begin = reinterpret_cast<uintptr_t>(__parallax_bitcode_start);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(__parallax_bitcode_end);
+    if (end <= begin) return false;
+    auto *target = reinterpret_cast<uint8_t *>(begin);
+    const size_t size = static_cast<size_t>(end - begin);
 
     const uintptr_t pageSize = static_cast<uintptr_t>(get_cache_page_size());
+    // Never overlap neighboring executable pages on 4 KiB or 16 KiB devices.
+    if (begin % pageSize != 0 || end % pageSize != 0) return false;
     const uintptr_t mapStart = PARALLAX_PAGE_START(reinterpret_cast<uintptr_t>(target));
     const uintptr_t mapEnd = PARALLAX_PAGE_START(
             reinterpret_cast<uintptr_t>(target) + size - 1) + pageSize;
@@ -68,6 +48,7 @@ bool decryptRuntimeBitcode() {
         return false;
     }
     memcpy(replacement, original, mapSize);
+    secure_zero(original, mapSize);
     free(original);
 
     auto *plain = static_cast<uint8_t *>(malloc(size));
@@ -80,6 +61,7 @@ bool decryptRuntimeBitcode() {
     rc4_crypt(&state, reinterpret_cast<const u_char *>(target),
               reinterpret_cast<u_char *>(plain), size);
     memcpy(target, plain, size);
+    secure_zero(plain, size);
     free(plain);
 
     if (mprotect(reinterpret_cast<void *>(mapStart), mapSize,
