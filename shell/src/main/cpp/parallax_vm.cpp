@@ -48,7 +48,8 @@ enum : uint8_t {
     OP_ADD_DOUBLE = 94, OP_SUB_DOUBLE = 95, OP_MUL_DOUBLE = 96, OP_DIV_DOUBLE = 97,
     OP_REM_DOUBLE = 98, OP_NEG_DOUBLE = 99, OP_CMPL_DOUBLE = 100, OP_CMPG_DOUBLE = 101,
     OP_INT_TO_DOUBLE = 102, OP_LONG_TO_DOUBLE = 103, OP_DOUBLE_TO_INT = 104,
-    OP_DOUBLE_TO_LONG = 105, OP_DOUBLE_TO_FLOAT = 106
+    OP_DOUBLE_TO_LONG = 105, OP_DOUBLE_TO_FLOAT = 106,
+    OP_ARRAY_LENGTH = 107, OP_AGET_INT = 108, OP_APUT_INT = 109
 };
 
 enum : uint8_t {
@@ -145,6 +146,15 @@ static bool validate(const VmProgram &p, const VmOp &op, size_t opCount) {
         case OP_SHL_LIT: case OP_SHR_LIT: case OP_USHR_LIT:
         case OP_IF_EQ: case OP_IF_NE: case OP_IF_LT: case OP_IF_GE: case OP_IF_GT: case OP_IF_LE:
             if (!regOk(p, op.a) || !regOk(p, op.b)) return false;
+            break;
+        case OP_ARRAY_LENGTH:
+            if (!regOk(p, op.a) || !regOk(p, op.b)
+                    || op.b != p.registers - 1 || op.a == op.b) return false;
+            break;
+        case OP_AGET_INT: case OP_APUT_INT:
+            if (!regOk(p, op.a) || !regOk(p, op.b) || !regOk(p, op.c)
+                    || op.b != p.registers - 1 || op.a == op.b
+                    || op.c == op.b) return false;
             break;
         case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_REM:
         case OP_AND: case OP_OR: case OP_XOR: case OP_SHL: case OP_SHR: case OP_USHR:
@@ -445,7 +455,8 @@ static int32_t compareDouble(double lhs, double rhs, bool nanIsGreater) {
 }
 
 static bool run(JNIEnv *env, uint32_t id, const uint64_t *args, size_t argc,
-                bool expectValue, uint64_t *out) {
+                bool expectValue, uint64_t *out, jintArray intArray = nullptr,
+                bool arrayInvocation = false) {
     loadHighValueVm(env);
     if (!g_payload_present) {
         reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
@@ -511,6 +522,50 @@ static bool run(JNIEnv *env, uint32_t id, const uint64_t *args, size_t argc,
             return false;
         }
         switch (op.opcode) {
+            case OP_ARRAY_LENGTH:
+            case OP_AGET_INT:
+            case OP_APUT_INT: {
+                // JNI resolves a real array reference without converting it
+                // to an integer handle or materializing the original DEX.
+                if (!arrayInvocation || p.parameters != 1 || p.parameterRegisters != 1) {
+                    reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
+                    return false;
+                }
+                if (intArray == nullptr) {
+                    jclass errorClass = env->FindClass("java/lang/NullPointerException");
+                    if (errorClass != nullptr) {
+                        env->ThrowNew(errorClass, "int[] is null");
+                        env->DeleteLocalRef(errorClass);
+                    }
+                    return false;
+                }
+                jsize length = env->GetArrayLength(intArray);
+                if (env->ExceptionCheck()) return false;
+                if (op.opcode == OP_ARRAY_LENGTH) {
+                    r[op.a] = static_cast<int32_t>(length);
+                    ++pc; break;
+                }
+                const int32_t index = r[op.c];
+                if (index < 0 || index >= length) {
+                    jclass errorClass = env->FindClass("java/lang/ArrayIndexOutOfBoundsException");
+                    if (errorClass != nullptr) {
+                        env->ThrowNew(errorClass, "VM int[] index out of range");
+                        env->DeleteLocalRef(errorClass);
+                    }
+                    return false;
+                }
+                if (op.opcode == OP_AGET_INT) {
+                    jint value = 0;
+                    env->GetIntArrayRegion(intArray, index, 1, &value);
+                    if (env->ExceptionCheck()) return false;
+                    r[op.a] = value;
+                } else {
+                    jint value = static_cast<jint>(r[op.a]);
+                    env->SetIntArrayRegion(intArray, index, 1, &value);
+                    if (env->ExceptionCheck()) return false;
+                }
+                ++pc; break;
+            }
             case OP_NOP: ++pc; break;
             case OP_CONST: r[op.a] = op.imm; ++pc; break;
             case OP_MOVE: r[op.a] = r[op.b]; ++pc; break;
@@ -871,3 +926,16 @@ void highValueVmVd1(JNIEnv *env, jclass, jint id, jdouble a0) { const uint64_t a
 void highValueVmVd2(JNIEnv *env, jclass, jint id, jdouble a0, jdouble a1) { const uint64_t a[]{bitsFromDouble(a0),bitsFromDouble(a1)}; callVoid(env,id,a,2); }
 void highValueVmVd3(JNIEnv *env, jclass, jint id, jdouble a0, jdouble a1, jdouble a2) { const uint64_t a[]{bitsFromDouble(a0),bitsFromDouble(a1),bitsFromDouble(a2)}; callVoid(env,id,a,3); }
 void highValueVmVd4(JNIEnv *env, jclass, jint id, jdouble a0, jdouble a1, jdouble a2, jdouble a3) { const uint64_t a[]{bitsFromDouble(a0),bitsFromDouble(a1),bitsFromDouble(a2),bitsFromDouble(a3)}; callVoid(env,id,a,4); }
+// NMMP-inspired reference resolver, restricted to a single primitive int[].
+jint highValueVmArrayI1(JNIEnv *env, jclass, jint id, jintArray values) {
+    const uint64_t args[]{0};
+    uint64_t result = 0;
+    return run(env, static_cast<uint32_t>(id), args, 1,
+               true, &result, values, true)
+            ? static_cast<jint>(static_cast<uint32_t>(result)) : 0;
+}
+void highValueVmArrayV1(JNIEnv *env, jclass, jint id, jintArray values) {
+    const uint64_t args[]{0};
+    (void) run(env, static_cast<uint32_t>(id), args, 1,
+               false, nullptr, values, true);
+}
