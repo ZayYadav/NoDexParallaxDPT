@@ -664,10 +664,15 @@ ForeignDexScanResult scanForProtectedDexCopies() {
         if (span.dalvik || span.end - span.start < PROBE_BYTES
                 || regionHoldsOwnedDexBuffer(span.start, span.end)) continue;
         if (++scanned > MAX_CANDIDATES) break;
-        if (!isMemReadable(reinterpret_cast<const void *>(span.start), PROBE_BYTES)) {
-            continue;
-        }
-        const auto *data = reinterpret_cast<const uint8_t *>(span.start);
+        // Copy bytes through the kernel rather than dereferencing a foreign VMA
+        // after a TOCTOU readability check: Android can unmap it concurrently.
+        std::array<uint8_t, PROBE_BYTES> snapshot{};
+        struct iovec localIo{snapshot.data(), snapshot.size()};
+        struct iovec remoteIo{reinterpret_cast<void *>(span.start), snapshot.size()};
+        const ssize_t bytesRead = syscall(__NR_process_vm_readv, getpid(),
+                                          &localIo, 1, &remoteIo, 1, 0);
+        if (bytesRead != static_cast<ssize_t>(snapshot.size())) continue;
+        const auto *data = snapshot.data();
         if (!headerLooksLikeDex(data)) continue;
         for (const auto &original: owned) {
             if (original.first != nullptr && original.second >= STABLE_END
