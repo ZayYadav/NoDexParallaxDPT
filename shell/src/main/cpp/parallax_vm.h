@@ -7,6 +7,10 @@
 // when the high-value VM tier was not requested. Authentication/format failures are not.
 void loadHighValueVm(JNIEnv *env);
 
+// Single int[] argument bridges are exclusive to the classic VM.
+jint highValueVmClassicArrayI1(JNIEnv *env, jclass cls, jint methodId, jintArray values);
+void highValueVmClassicArrayV1(JNIEnv *env, jclass cls, jint methodId, jintArray values);
+
 jint highValueVmI0(JNIEnv *env, jclass, jint methodId);
 jint highValueVmI1(JNIEnv *env, jclass, jint methodId, jint a0);
 jint highValueVmI2(JNIEnv *env, jclass, jint methodId, jint a0, jint a1);

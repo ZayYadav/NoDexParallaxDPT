@@ -87,3 +87,17 @@ VM const/compare/branch operations. The original switch payload table is
 not kept as a Dalvik instruction body for successfully virtualized methods.
 Malformed payloads or targets cause a rejected conversion; no speculative
 in-memory DEX restoration is added. Native and device tests still required.
+
+## NMMP-inspired primitive-array VM integration
+
+Built independently from the NMMP architectural idea of JNI symbol resolution.
+Auto-eligible static methods with exactly one `int[]` parameter, an `int` or
+`void` return, and verifier-safe numeric instructions may now run
+`array-length`, `aget` and `aput` through the sealed classic native VM. The
+original method body is replaced by a tiny JNI trampoline and is never
+reassembled into Dalvik at runtime. JNI reads/writes maintain Java null and
+bounds exceptions. Object arrays, array aliases, mixed signatures, virtual
+invokes, exceptions, and general field resolution remain unsupported.
+
+The GPLv3 NMMP converter source was not copied. See the upstream Apache-2.0
+nmmvm directory for its separate license if reusing its implementation.

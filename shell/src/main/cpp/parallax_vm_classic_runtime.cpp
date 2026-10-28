@@ -22,11 +22,15 @@ void loadHighValueVmClassic(JNIEnv *env);
 #define highValueVmV2 highValueVmClassicV2
 #define highValueVmV3 highValueVmClassicV3
 #define highValueVmV4 highValueVmClassicV4
+#define highValueVmArrayI1 highValueVmClassicArrayI1
+#define highValueVmArrayV1 highValueVmClassicArrayV1
 #define read_zip_file_entry readClassicVmAsset
 
 #include "parallax_vm.cpp"
 
 #undef read_zip_file_entry
+#undef highValueVmArrayV1
+#undef highValueVmArrayI1
 #undef highValueVmV4
 #undef highValueVmV3
 #undef highValueVmV2

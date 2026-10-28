@@ -8,6 +8,10 @@ package parallax.vm;
 public final class Parallax16 {
     private Parallax16() {}
 
+    // Native reference-resolved int[] VM bridges (real JNI array reference).
+    public static native int hvai1(int methodId, int[] values);
+    public static native void hvav1(int methodId, int[] values);
+
     public static native int hvi0(int methodId);
     public static native int hvi1(int methodId, int a0);
     public static native int hvi2(int methodId, int a0, int a1);

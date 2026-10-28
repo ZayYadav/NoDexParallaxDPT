@@ -2,6 +2,15 @@
 
 extern "C" {
 
+JNIEXPORT jint JNICALL Java_Parallax_Enc_CrackWarTeamMC_hvai1(
+        JNIEnv *env, jclass cls, jint methodId, jintArray array) {
+    return highValueVmClassicArrayI1(env, cls, methodId, array);
+}
+JNIEXPORT void JNICALL Java_Parallax_Enc_CrackWarTeamMC_hvav1(
+        JNIEnv *env, jclass cls, jint methodId, jintArray array) {
+    highValueVmClassicArrayV1(env, cls, methodId, array);
+}
+
 JNIEXPORT jint JNICALL Java_Parallax_Enc_CrackWarTeamMC_hvi0(JNIEnv *env, jclass cls, jint methodId) {
     return highValueVmI0(env, cls, methodId);
 }
