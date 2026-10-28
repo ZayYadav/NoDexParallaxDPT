@@ -9,6 +9,9 @@ import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.Method;
 import com.android.tools.smali.dexlib2.iface.MethodImplementation;
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction;
+import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstruction;
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction;
 
 import java.io.File;
 import java.io.IOException;
@@ -78,10 +81,12 @@ final class AutomaticVmSelector {
         final int arithmeticCount;
         final boolean sensitiveName;
         final char valueType;
+        final boolean intArray;
         AutoCriticalAnalyzer.Candidate critical;
 
         Candidate(String signature, int score, int instructionCount, int branchCount,
-                  int arithmeticCount, boolean sensitiveName, char valueType) {
+                  int arithmeticCount, boolean sensitiveName, char valueType,
+                  boolean intArray) {
             this.signature = signature;
             this.score = score;
             this.instructionCount = instructionCount;
@@ -89,6 +94,7 @@ final class AutomaticVmSelector {
             this.arithmeticCount = arithmeticCount;
             this.sensitiveName = sensitiveName;
             this.valueType = valueType;
+            this.intArray = intArray;
         }
     }
 
@@ -128,7 +134,9 @@ final class AutomaticVmSelector {
         for (Candidate candidate : candidates) {
             if (selected >= maxTotal) break;
             Tier tier;
-            if (candidate.critical != null
+            if (candidate.intArray) {
+                tier = Tier.VM; // VM4 lacks JNI array opcode support
+            } else if (candidate.critical != null
                     && candidate.critical.getConfidence() == AutoCriticalAnalyzer.Confidence.HIGH
                     && candidate.valueType != 'J') {
                 tier = Tier.VM4;
@@ -169,6 +177,8 @@ final class AutomaticVmSelector {
     private static Candidate inspect(Method method, boolean fullCoverage) {
         int flags = method.getAccessFlags();
         boolean instance = (flags & AccessFlags.STATIC.getValue()) == 0;
+        boolean intArray = !instance && method.getParameterTypes().size() == 1
+                && "[I".contentEquals(method.getParameterTypes().get(0));
         if ((flags & (AccessFlags.NATIVE.getValue() | AccessFlags.ABSTRACT.getValue())) != 0) return null;
         if ("<init>".equals(method.getName()) || "<clinit>".equals(method.getName())) return null;
         if (method.getParameterTypes().size() > (instance ? 3 : 4)) return null;
@@ -179,7 +189,8 @@ final class AutomaticVmSelector {
         int parameterRegisters = instance ? 1 : 0;
         for (CharSequence type : method.getParameterTypes()) {
             char kind;
-            if (HighValueVmTransformer.isInt32Primitive(type)) kind = 'I';
+            if (HighValueVmTransformer.isInt32Primitive(type)
+                    || (intArray && "[I".contentEquals(type))) kind = 'I';
             else if ("J".contentEquals(type)) kind = 'J';
             else if ("F".contentEquals(type)) kind = 'F';
             else if ("D".contentEquals(type)) kind = 'D';
@@ -196,6 +207,7 @@ final class AutomaticVmSelector {
                 && !"F".equals(returnType) && !"D".equals(returnType)) return null;
         if (instance && !(HighValueVmTransformer.isInt32Primitive(returnType)
                 || "V".equals(returnType))) return null;
+        if (intArray && !("I".equals(returnType) || "V".equals(returnType))) return null;
         if (hasLong && hasFloating) return null;
         if (!HighValueVmTransformer.isInt32Primitive(returnType) && !"V".equals(returnType)) classic = true;
         char valueType = classic ? 'J' : 'I';
@@ -209,9 +221,30 @@ final class AutomaticVmSelector {
         int branchCount = 0;
         int arithmeticCount = 0;
         int maxInstructions = fullCoverage ? MAX_FULL_INSTRUCTIONS : MAX_INSTRUCTIONS;
+        boolean sawArrayOperation = false;
+        int arrayRegister = registers - 1;
         for (Instruction instruction : impl.getInstructions()) {
             Opcode opcode = instruction.getOpcode();
-            if (!isSupported(opcode)) return null;
+            if (intArray && (opcode == Opcode.ARRAY_LENGTH || opcode == Opcode.AGET
+                    || opcode == Opcode.APUT)) {
+                if (opcode == Opcode.ARRAY_LENGTH) {
+                    TwoRegisterInstruction pair = (TwoRegisterInstruction) instruction;
+                    if (pair.getRegisterB() != arrayRegister
+                            || pair.getRegisterA() == arrayRegister) return null;
+                } else {
+                    ThreeRegisterInstruction triple = (ThreeRegisterInstruction) instruction;
+                    if (triple.getRegisterB() != arrayRegister
+                            || triple.getRegisterA() == arrayRegister
+                            || triple.getRegisterC() == arrayRegister) return null;
+                }
+                sawArrayOperation = true;
+            } else if (intArray && (opcode == Opcode.MOVE_OBJECT
+                    || opcode == Opcode.MOVE_OBJECT_FROM16
+                    || opcode == Opcode.MOVE_OBJECT_16)) return null;
+            else if (intArray && opcode == Opcode.CONST_4
+                    && ((OneRegisterInstruction)instruction).getRegisterA() == arrayRegister)
+                    return null;
+            else if (!isSupported(opcode)) return null;
             if ((opcode == Opcode.PACKED_SWITCH || opcode == Opcode.SPARSE_SWITCH)
                     && registers == 255) return null;
             instructionCount++;
@@ -220,12 +253,13 @@ final class AutomaticVmSelector {
             if (instructionCount > maxInstructions) return null;
         }
         if (instructionCount < (fullCoverage ? MIN_FULL_INSTRUCTIONS : MIN_INSTRUCTIONS)) return null;
+        if (intArray && !sawArrayOperation) return null;
 
         String signature = signatureOf(method);
         boolean sensitive = hasSensitiveName(method);
         int score = instructionCount + branchCount * 8 + arithmeticCount * 2 + (sensitive ? 24 : 0);
         return new Candidate(signature, score, instructionCount, branchCount,
-                arithmeticCount, sensitive, valueType);
+                arithmeticCount, sensitive, valueType, intArray);
     }
 
     private static boolean hasSensitiveName(Method method) {
