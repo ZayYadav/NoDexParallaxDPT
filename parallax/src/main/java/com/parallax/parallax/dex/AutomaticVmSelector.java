@@ -333,7 +333,6 @@ final class AutomaticVmSelector {
             case INT_TO_DOUBLE: case LONG_TO_DOUBLE: case DOUBLE_TO_INT: case DOUBLE_TO_LONG:
             case DOUBLE_TO_FLOAT:
             case GOTO: case GOTO_16: case GOTO_32:
-            case PACKED_SWITCH: case SPARSE_SWITCH:
             case IF_EQZ: case IF_NEZ: case IF_LTZ: case IF_GEZ: case IF_GTZ: case IF_LEZ:
             case IF_EQ: case IF_NE: case IF_LT: case IF_GE: case IF_GT: case IF_LE:
             case RETURN: case RETURN_WIDE: case RETURN_VOID:
