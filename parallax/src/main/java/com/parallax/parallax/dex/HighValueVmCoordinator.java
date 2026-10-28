@@ -236,7 +236,10 @@ public final class HighValueVmCoordinator {
                                 StandardCopyOption.REPLACE_EXISTING);
                     }
                 }
-            } catch (IOException automaticFailure) {
+            } catch (IOException | RuntimeException automaticFailure) {
+                // A malformed/unsupported DEX can throw unchecked dexlib exceptions, too.
+                // Automatic compatibility mode must restore the original and use DPT,
+                // never accidentally ship a half-converted method body.
                 // Automatic mode is deliberately fail-soft per DEX: restore the untouched DEX,
                 // discard programs produced for it, and let the normal DPT pipeline protect it.
                 Files.copy(original.toPath(), dex.toPath(), StandardCopyOption.REPLACE_EXISTING);
