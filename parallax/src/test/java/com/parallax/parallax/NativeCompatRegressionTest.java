@@ -32,6 +32,13 @@ public class NativeCompatRegressionTest {
         assertFalse(util.contains("scanAndSabotageForeignDexBuffers"));
         assertFalse(watchdog.contains("ForeignDexScanResult::repaired"));
     }
+    @Test public void largeMultidexJniLoopsReleaseLocalReferences() throws Exception {
+        String nativeSource = read("shell/src/main/cpp/parallax.cpp");
+        assertTrue(nativeSource.contains("env->DeleteLocalRef(bb)"));
+        assertTrue(nativeSource.contains("env->DeleteLocalRef(elementObj)"));
+        assertTrue(nativeSource.contains("env->DeleteLocalRef(oneElements)"));
+        assertTrue(nativeSource.contains("if (newDexElements == nullptr || env->ExceptionCheck())"));
+    }
     @Test public void restorationWipesTemporaryPlaintextAndNeverGuessesBySize() throws Exception {
         String hooks = read("shell/src/main/cpp/parallax_hook.cpp");
         assertTrue(hooks.contains("secure_zero(tmp.data(), tmp.size())"));

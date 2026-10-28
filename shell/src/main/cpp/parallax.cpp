@@ -69,21 +69,34 @@ PARALLAX_ENCRYPT jobjectArray makePathElements(JNIEnv* env,const char *pathChs) 
 PARALLAX_ENCRYPT static jobjectArray mergeDexElements(JNIEnv *env,
                                                    jobjectArray originDexElements,
                                                    jobjectArray extraDexElements) {
+    if (originDexElements == nullptr || extraDexElements == nullptr || env->ExceptionCheck()) {
+        DLOGE("cannot merge null DEX classloader elements");
+        return nullptr;
+    }
     jsize extraSize = env->GetArrayLength(extraDexElements);
     jsize originSize = env->GetArrayLength(originDexElements);
 
     dalvik_system_DexPathList::Element element(env, nullptr);
     jclass ElementClass = element.getClass();
+    if (ElementClass == nullptr || env->ExceptionCheck()) return nullptr;
     jobjectArray newDexElements = env->NewObjectArray(originSize + extraSize, ElementClass, nullptr);
+    env->DeleteLocalRef(ElementClass);
+    if (newDexElements == nullptr || env->ExceptionCheck()) return nullptr;
 
     for (int i = 0; i < originSize; i++) {
         jobject elementObj = env->GetObjectArrayElement(originDexElements, i);
+        if (elementObj == nullptr || env->ExceptionCheck()) return nullptr;
         env->SetObjectArrayElement(newDexElements, i, elementObj);
+        env->DeleteLocalRef(elementObj);
+        if (env->ExceptionCheck()) return nullptr;
     }
 
     for (int i = 0; i < extraSize; i++) {
         jobject elementObj = env->GetObjectArrayElement(extraDexElements, i);
+        if (elementObj == nullptr || env->ExceptionCheck()) return nullptr;
         env->SetObjectArrayElement(newDexElements, originSize + i, elementObj);
+        env->DeleteLocalRef(elementObj);
+        if (env->ExceptionCheck()) return nullptr;
     }
     return newDexElements;
 }
@@ -114,6 +127,7 @@ PARALLAX_ENCRYPT static jobjectArray makeInMemoryDexElements(JNIEnv *env, jobjec
         // API 27+: InMemoryDexClassLoader(ByteBuffer[], ClassLoader)
         jobjectArray buffers = env->NewObjectArray(static_cast<jsize>(dexFiles.size()),
                                                    byteBufferClass, nullptr);
+        if (buffers == nullptr || env->ExceptionCheck()) return nullptr;
         for (size_t i = 0; i < dexFiles.size(); i++) {
             jobject bb = env->NewDirectByteBuffer(dexFiles[i].first,
                                                   static_cast<jlong>(dexFiles[i].second));
@@ -122,6 +136,9 @@ PARALLAX_ENCRYPT static jobjectArray makeInMemoryDexElements(JNIEnv *env, jobjec
                 return nullptr;
             }
             env->SetObjectArrayElement(buffers, static_cast<jsize>(i), bb);
+            // A large multidex application must not exhaust the JNI local ref table.
+            env->DeleteLocalRef(bb);
+            if (env->ExceptionCheck()) return nullptr;
         }
 
         jmethodID ctor = env->GetMethodID(imclClass, "<init>",
@@ -131,6 +148,7 @@ PARALLAX_ENCRYPT static jobjectArray makeInMemoryDexElements(JNIEnv *env, jobjec
             return nullptr;
         }
         jobject imcl = env->NewObject(imclClass, ctor, buffers, targetClassLoader);
+        env->DeleteLocalRef(buffers);
         if (env->ExceptionCheck() || imcl == nullptr) {
             env->ExceptionDescribe();
             env->ExceptionClear();
@@ -140,8 +158,11 @@ PARALLAX_ENCRYPT static jobjectArray makeInMemoryDexElements(JNIEnv *env, jobjec
 
         dalvik_system_BaseDexClassLoader base(env, imcl);
         jobject pathListObj = base.getPathList();
+        if (pathListObj == nullptr || env->ExceptionCheck()) return nullptr;
         dalvik_system_DexPathList pathList(env, pathListObj);
         allExtraElements = pathList.getDexElements();
+        env->DeleteLocalRef(pathListObj);
+        env->DeleteLocalRef(imcl);
     } else {
         // API 26: only single-buffer ctor is available; merge elements one by one.
         jmethodID ctor = env->GetMethodID(imclClass, "<init>",
@@ -159,6 +180,7 @@ PARALLAX_ENCRYPT static jobjectArray makeInMemoryDexElements(JNIEnv *env, jobjec
                 return nullptr;
             }
             jobject imcl = env->NewObject(imclClass, ctor, bb, targetClassLoader);
+            env->DeleteLocalRef(bb);
             if (env->ExceptionCheck() || imcl == nullptr) {
                 env->ExceptionDescribe();
                 env->ExceptionClear();
@@ -168,15 +190,26 @@ PARALLAX_ENCRYPT static jobjectArray makeInMemoryDexElements(JNIEnv *env, jobjec
 
             dalvik_system_BaseDexClassLoader base(env, imcl);
             jobject pathListObj = base.getPathList();
+            if (pathListObj == nullptr || env->ExceptionCheck()) return nullptr;
             dalvik_system_DexPathList pathList(env, pathListObj);
             jobjectArray oneElements = pathList.getDexElements();
+            env->DeleteLocalRef(pathListObj);
+            env->DeleteLocalRef(imcl);
+            if (oneElements == nullptr || env->ExceptionCheck()) return nullptr;
             if (allExtraElements == nullptr) {
                 allExtraElements = oneElements;
             } else {
-                allExtraElements = mergeDexElements(env, allExtraElements, oneElements);
+                jobjectArray merged = mergeDexElements(env, allExtraElements, oneElements);
+                env->DeleteLocalRef(allExtraElements);
+                env->DeleteLocalRef(oneElements);
+                if (merged == nullptr || env->ExceptionCheck()) return nullptr;
+                allExtraElements = merged;
             }
         }
     }
+    env->DeleteLocalRef(byteBufferClass);
+    env->DeleteLocalRef(imclClass);
+    if (allExtraElements == nullptr || env->ExceptionCheck()) return nullptr;
 
     DLOGD("makeInMemoryDexElements count from %zu dex file(s)", dexFiles.size());
     return allExtraElements;
@@ -184,6 +217,7 @@ PARALLAX_ENCRYPT static jobjectArray makeInMemoryDexElements(JNIEnv *env, jobjec
 
 PARALLAX_ENCRYPT void combineDexElement(JNIEnv* env, jclass __unused, jobject targetClassLoader, const char* pathChs) {
     jobjectArray extraDexElements = makePathElements(env,pathChs);
+    if (extraDexElements == nullptr || env->ExceptionCheck()) return;
 
     dalvik_system_BaseDexClassLoader targetBaseDexClassLoader(env,targetClassLoader);
 
@@ -194,6 +228,10 @@ PARALLAX_ENCRYPT void combineDexElement(JNIEnv* env, jclass __unused, jobject ta
     jobjectArray originDexElements = targetDexPathList.getDexElements();
 
     jobjectArray newDexElements = mergeDexElements(env, originDexElements, extraDexElements);
+    if (newDexElements == nullptr || env->ExceptionCheck()) {
+        DLOGE("failed to merge legacy DEX elements");
+        return;
+    }
     targetDexPathList.setDexElements(newDexElements);
 
     DLOGD("success");
@@ -216,6 +254,10 @@ PARALLAX_ENCRYPT void combineDexElements(JNIEnv *env, jclass klass, jobject targ
         jobjectArray originDexElements = targetDexPathList.getDexElements();
 
         jobjectArray newDexElements = mergeDexElements(env, originDexElements, extraDexElements);
+        if (newDexElements == nullptr || env->ExceptionCheck()) {
+            DLOGE("cannot merge in-memory DEX elements");
+            return;
+        }
         targetDexPathList.setDexElements(newDexElements);
         printTime("combineDexElements(in-memory) success, took = ", cl);
     } else {
