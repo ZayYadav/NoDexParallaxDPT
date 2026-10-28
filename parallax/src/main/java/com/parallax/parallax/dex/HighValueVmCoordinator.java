@@ -24,6 +24,7 @@ public final class HighValueVmCoordinator {
     private static volatile String rulesPath;
     private static volatile boolean fullCoverage;
     private static volatile boolean autoCriticalStrict;
+    private static volatile int minimumVmCodePercent;
     private static volatile AutoCriticalAnalyzer.Analysis lastAnalysis;
     private static boolean prepared;
 
@@ -55,6 +56,15 @@ public final class HighValueVmCoordinator {
 
     public static boolean isAutoCriticalStrict() {
         return autoCriticalStrict;
+    }
+
+    /** Optional fail-closed target for original DEX instruction bytes moved into native VM. */
+    public static synchronized void setMinimumVmCodePercent(int percent) {
+        if (percent < 0 || percent > 100) {
+            throw new IllegalArgumentException("VM code percentage must be 0..100");
+        }
+        minimumVmCodePercent = percent;
+        prepared = false;
     }
 
     public static AutoCriticalAnalyzer.Analysis getLastAnalysis() {
@@ -103,14 +113,17 @@ public final class HighValueVmCoordinator {
 
         List<File> dexFiles = new ArrayList<>(Arrays.asList(candidates));
         dexFiles.sort(Comparator.comparing(File::getName));
+        // Snapshot original executable Dalvik code *before* any VM transformer rewrites it.
+        VmBytecodeAudit bytecodeAudit = VmBytecodeAudit.capture(dexFiles);
         lastAnalysis = null;
         ProtectionReport.getInstance().setAutoCritical(null, autoCriticalStrict);
         return explicit
-                ? prepareExplicitVm4(workspace, dexFiles, encKey)
-                : prepareAutomaticMixed(workspace, dexFiles, encKey);
+                ? prepareExplicitVm4(workspace, dexFiles, encKey, bytecodeAudit)
+                : prepareAutomaticMixed(workspace, dexFiles, encKey, bytecodeAudit);
     }
 
-    private static int prepareExplicitVm4(File workspace, List<File> dexFiles, byte[] encKey)
+    private static int prepareExplicitVm4(File workspace, List<File> dexFiles, byte[] encKey,
+                                          VmBytecodeAudit bytecodeAudit)
             throws IOException {
         List<HighValueVmTransformer.Rule> rules = HighValueVmTransformer.loadRules(rulesPath);
         List<HighValueVmTransformer.Program> programs = new ArrayList<>();
@@ -139,6 +152,8 @@ public final class HighValueVmCoordinator {
         File assets = ensureAssets(workspace);
         HighValueVmFourLayerCodec.writeEncryptedPayload(new File(assets, VM4_ASSET), programs, encKey);
         Files.deleteIfExists(new File(assets, CLASSIC_VM_ASSET).toPath());
+        // Reject a release if a selected method retained its original DEX body.
+        auditVmBytecode(bytecodeAudit, dexFiles, programs, new ArrayList<>());
         List<String> verified = signatures(programs);
         MandatoryMethods.recordVmVerified(verified);
         ProtectionReport.getInstance().recordVmSignatures(verified);
@@ -150,7 +165,8 @@ public final class HighValueVmCoordinator {
         return programs.size();
     }
 
-    private static int prepareAutomaticMixed(File workspace, List<File> dexFiles, byte[] encKey)
+    private static int prepareAutomaticMixed(File workspace, List<File> dexFiles, byte[] encKey,
+                                             VmBytecodeAudit bytecodeAudit)
             throws IOException {
         AutomaticVmSelector.Selection selection;
         try {
@@ -175,6 +191,7 @@ public final class HighValueVmCoordinator {
                     selection.getTotalCount(), selection.getEligibleCount(), 0,
                     selection.getEligibleCount(), Math.max(0,
                             selection.getTotalCount() - selection.getEligibleCount()));
+            auditVmBytecode(bytecodeAudit, dexFiles, new ArrayList<>(), new ArrayList<>());
             prepared = true;
             LogUtils.info("Automatic VM routing: no safe eligible methods; normal DPT path retained.");
             return 0;
@@ -244,6 +261,7 @@ public final class HighValueVmCoordinator {
                     selection.getTotalCount(), selection.getEligibleCount(), 0,
                     selection.getEligibleCount(), Math.max(0,
                             selection.getTotalCount() - selection.getEligibleCount()));
+            auditVmBytecode(bytecodeAudit, dexFiles, new ArrayList<>(), new ArrayList<>());
             prepared = true;
             LogUtils.info("Automatic VM routing safely fell back to normal DPT for all candidates.");
             return 0;
@@ -257,6 +275,7 @@ public final class HighValueVmCoordinator {
         if (vm4Programs.isEmpty()) Files.deleteIfExists(vm4Payload.toPath());
         else HighValueVmFourLayerCodec.writeEncryptedPayload(vm4Payload, vm4Programs, encKey);
 
+        auditVmBytecode(bytecodeAudit, dexFiles, vmPrograms, vm4Programs);
         List<String> verified = new ArrayList<>();
         verified.addAll(signatures(vmPrograms));
         verified.addAll(signatures(vm4Programs));
@@ -281,6 +300,28 @@ public final class HighValueVmCoordinator {
                     routed, selection.getEligibleCount(), deferred, unsupported);
         }
         return total;
+    }
+
+    /** Checks actual rewritten DEX stubs against sealed VM program IDs, then enforces byte coverage. */
+    private static void auditVmBytecode(VmBytecodeAudit snapshot, List<File> dexFiles,
+                                        List<HighValueVmTransformer.Program> classic,
+                                        List<HighValueVmTransformer.Program> vm4)
+            throws IOException {
+        List<HighValueVmTransformer.Program> programs = new ArrayList<>(classic);
+        programs.addAll(vm4);
+        VmBytecodeAudit.Result result = snapshot.verifyRewritten(
+                dexFiles, programs, minimumVmCodePercent);
+        ProtectionReport report = ProtectionReport.getInstance();
+        report.setVmBytecodeCoverage(result.originalBytes, result.convertedBytes,
+                minimumVmCodePercent);
+        report.addAudit("vm-dex-original-body-removal", true,
+                result.convertedMethods + " rewritten VM stub(s) verified; "
+                        + result.convertedBytes + "/" + result.originalBytes
+                        + " original Dalvik instruction bytes converted ("
+                        + String.format(java.util.Locale.US, "%.2f", result.percent()) + "%)");
+        LogUtils.info("Verified VM original DEX code-byte coverage %.2f%% (%d/%d bytes); target=%d%%",
+                result.percent(), result.convertedBytes, result.originalBytes,
+                minimumVmCodePercent);
     }
 
     private static File ensureAssets(File workspace) throws IOException {

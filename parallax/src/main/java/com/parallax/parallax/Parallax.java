@@ -34,6 +34,7 @@ public class Parallax {
     private static final String OPTION_HIGH_VALUE_METHODS = "high-value-methods";
     private static final String OPTION_MANDATORY_METHODS = "mandatory-methods";
     private static final String OPTION_AUTO_CRITICAL_STRICT = "strict-auto";
+    private static final String OPTION_MIN_VM_CODE_PERCENT = "min-vm-code-percent";
     private static String expectedSignSha256;
 
     public static void main(String[] args) {
@@ -146,6 +147,10 @@ public class Parallax {
         options.addOption(new Option(Const.OPTION_VERIFY_SIGN, Const.OPTION_VERIFY_SIGN_LONG, false, "Enable runtime app signature verification. The certificate SHA-256 is computed automatically from the signing keystore.\n"));
         options.addOption(new Option(null, Const.OPTION_EXPECT_SIGN_LONG, true,
                 "Expected signing certificate SHA-256 for runtime pinning. Use when the APK will be re-signed after protection with your own keystore; the payload seal and runtime checks bind to this certificate instead of the temporary protection key.\n"));
+        options.addOption(new Option(null, OPTION_MIN_VM_CODE_PERCENT, true,
+                "Fail the one-way APK build unless at least N percent of the original executable "
+                        + "Dalvik instruction bytes are verified as replaced by encrypted native VM "
+                        + "programs. Uses original code bytes, NOT method count; range 1..100. APK only.\\n"));
         options.addOption(new Option(null, OPTION_AUTO_CRITICAL_STRICT, false,
                 "Fail the build when the automatic critical-method analyzer finds a HIGH-value "
                         + "method with neither verified native VM nor DPT coverage. Default is "
@@ -213,6 +218,25 @@ public class Parallax {
 
             boolean oneWaySeal = commandLine.hasOption(Const.OPTION_ONE_WAY_LONG);
             boolean autoCriticalStrict = commandLine.hasOption(OPTION_AUTO_CRITICAL_STRICT);
+            int minimumVmPercent = 0;
+            if (commandLine.hasOption(OPTION_MIN_VM_CODE_PERCENT)) {
+                if (!oneWaySeal || !filePath.endsWith(".apk")) {
+                    usage(options, "--min-vm-code-percent requires an APK build with --one-way.");
+                    return null;
+                }
+                try {
+                    minimumVmPercent = Integer.parseInt(
+                            commandLine.getOptionValue(OPTION_MIN_VM_CODE_PERCENT));
+                } catch (NumberFormatException ex) {
+                    usage(options, "--min-vm-code-percent must be a whole number from 1 to 100.");
+                    return null;
+                }
+                if (minimumVmPercent < 1 || minimumVmPercent > 100) {
+                    usage(options, "--min-vm-code-percent must be between 1 and 100.");
+                    return null;
+                }
+            }
+            HighValueVmCoordinator.setMinimumVmCodePercent(minimumVmPercent);
             if (autoCriticalStrict && !filePath.endsWith(".apk")) {
                 usage(options, "--strict-auto is currently APK-only.");
                 return null;

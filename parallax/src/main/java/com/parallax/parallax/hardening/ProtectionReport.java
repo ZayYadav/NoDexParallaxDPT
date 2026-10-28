@@ -66,6 +66,9 @@ public final class ProtectionReport {
     private volatile String inputSha256;
     private volatile String profile = "standard";
     private volatile VmCoverage vm = VmCoverage.EMPTY;
+    private volatile long vmOriginalCodeBytes;
+    private volatile long vmConvertedCodeBytes;
+    private volatile int vmMinimumCodePercent;
 
     private ProtectionReport() {
     }
@@ -117,6 +120,9 @@ public final class ProtectionReport {
         dptDeferred.set(0);
         dptDuplicateCode.set(0);
         vm = VmCoverage.EMPTY;
+        vmOriginalCodeBytes = 0;
+        vmConvertedCodeBytes = 0;
+        vmMinimumCodePercent = 0;
         inputDexHashes.clear();
         if (dexHashes != null) {
             inputDexHashes.putAll(dexHashes);
@@ -141,6 +147,14 @@ public final class ProtectionReport {
 
     public void setVmCoverage(int total, int eligible, int routed, int deferred, int unsupported) {
         vm = new VmCoverage(total, eligible, routed, deferred, unsupported);
+    }
+
+    /** Counts original Dalvik instruction bytes, not APK size or native VM payload size. */
+    public void setVmBytecodeCoverage(long originalBytes, long convertedBytes,
+                                      int requiredPercent) {
+        vmOriginalCodeBytes = Math.max(0, originalBytes);
+        vmConvertedCodeBytes = Math.max(0, convertedBytes);
+        vmMinimumCodePercent = requiredPercent;
     }
 
     public void recordSigning(boolean signed, boolean certificatePinned,
@@ -334,6 +348,12 @@ public final class ProtectionReport {
             methods.put("vm_unsupported", vm.unsupported);
             methods.put("dpt_coverage_percent", round(dptCoveragePercent()));
             methods.put("vm_coverage_percent", round(vmCoveragePercent()));
+            methods.put("original_dalvik_instruction_bytes", vmOriginalCodeBytes);
+            methods.put("vm_converted_original_instruction_bytes", vmConvertedCodeBytes);
+            methods.put("vm_original_instruction_byte_percent",
+                    round(vmOriginalCodeBytes == 0 ? 0.0
+                            : vmConvertedCodeBytes * 100.0 / vmOriginalCodeBytes));
+            methods.put("vm_minimum_instruction_byte_percent", vmMinimumCodePercent);
             root.put("method_coverage", methods);
             root.put("auto_critical", buildAutoCriticalJson());
 
@@ -381,6 +401,13 @@ public final class ProtectionReport {
             text.append("methods_vm_unsupported=").append(vm.unsupported).append('\n');
             text.append("dpt_coverage_percent=").append(round(dptCoveragePercent())).append('\n');
             text.append("vm_coverage_percent=").append(round(vmCoveragePercent())).append('\n');
+            text.append("vm_original_instruction_bytes=").append(vmOriginalCodeBytes).append('\n');
+            text.append("vm_converted_instruction_bytes=").append(vmConvertedCodeBytes).append('\n');
+            text.append("vm_original_instruction_byte_percent=")
+                    .append(round(vmOriginalCodeBytes == 0 ? 0.0
+                            : vmConvertedCodeBytes * 100.0 / vmOriginalCodeBytes)).append('\n');
+            text.append("vm_minimum_instruction_byte_percent=")
+                    .append(vmMinimumCodePercent).append('\n');
             AutoCriticalAnalyzer.Analysis analysis = autoAnalysis;
             text.append("auto_critical_enabled=").append(analysis != null).append('\n');
             text.append("auto_critical_policy=").append(autoStrict ? "strict" : "compatible").append('\n');

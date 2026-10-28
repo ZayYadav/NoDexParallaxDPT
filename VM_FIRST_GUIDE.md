@@ -1,0 +1,48 @@
+# VM-first original DEX removal: bytecode-audited mode
+
+This branch starts from `hard/ultra-seal-v2` and adds a **fail-closed coverage gate**.
+It does not promise that 70–80% of an arbitrary APK can be compiled: the current
+native VM supports a conservative subset of static, primitive-method Dalvik opcodes.
+Unsupported methods remain on the DPT path, where runtime restoration can be observed.
+
+## Usage
+
+```sh
+java -jar parallax.jar -f input.apk --one-way --strict-auto --min-vm-code-percent 75
+```
+
+The build **fails** unless at least 75% of the original Dalvik *instruction bytes*
+were converted and their rewritten DEX methods verified as small dispatch stubs.
+If your APK has many unsupported methods the gate is expected to fail rather than
+make a misleading security promise. Start with `--min-vm-code-percent 10` for
+an honest baseline, then increase only after validating functionality.
+
+To specifically guarantee that your highest-value supported methods leave DEX:
+
+```sh
+java -jar parallax.jar -f input.apk --one-way --high-value-methods critical.rules
+```
+
+An explicit critical rule that cannot compile is rejected; it does **not** fall back
+to normal DPT method restoration. Syntax example for `critical.rules`:
+
+```
+Lcom/example/Security;->calculate(II)I
+```
+
+Check `<output.apk>.security.json`:
+
+- `method_coverage.original_dalvik_instruction_bytes`
+- `method_coverage.vm_converted_original_instruction_bytes`
+- `method_coverage.vm_original_instruction_byte_percent`
+- `method_coverage.vm_minimum_instruction_byte_percent`
+- `audit.vm-dex-original-body-removal` (verified dispatch-stub count)
+
+The audit counts original Dalvik instruction bytes of methods with a code body.
+It is *not* the APK size saved or the proportion of all original app logic that
+cannot be reconstructed. Reversing native VM interpreter and VM programs remains
+possible for a sufficiently capable attacker. Store irrecoverable secrets and
+authorization decisions on a trusted backend.
+
+Tests: `./gradlew :parallax:test`. The Android integration build workflows
+also run on pushes to `hard/**` branches.
