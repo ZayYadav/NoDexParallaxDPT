@@ -212,6 +212,8 @@ final class AutomaticVmSelector {
         for (Instruction instruction : impl.getInstructions()) {
             Opcode opcode = instruction.getOpcode();
             if (!isSupported(opcode)) return null;
+            if ((opcode == Opcode.PACKED_SWITCH || opcode == Opcode.SPARSE_SWITCH)
+                    && registers == 255) return null;
             instructionCount++;
             if (isBranch(opcode)) branchCount++;
             if (isArithmetic(opcode)) arithmeticCount++;
@@ -257,6 +259,7 @@ final class AutomaticVmSelector {
     static boolean isBranch(Opcode op) {
         switch (op) {
             case GOTO: case GOTO_16: case GOTO_32:
+            case PACKED_SWITCH: case SPARSE_SWITCH:
             case IF_EQZ: case IF_NEZ: case IF_LTZ: case IF_GEZ: case IF_GTZ: case IF_LEZ:
             case IF_EQ: case IF_NE: case IF_LT: case IF_GE: case IF_GT: case IF_LE:
                 return true;
@@ -294,6 +297,8 @@ final class AutomaticVmSelector {
     private static boolean isSupported(Opcode op) {
         switch (op) {
             case NOP:
+            case PACKED_SWITCH: case SPARSE_SWITCH:
+            case PACKED_SWITCH_PAYLOAD: case SPARSE_SWITCH_PAYLOAD:
             case CONST_4: case CONST_16: case CONST: case CONST_HIGH16:
             case CONST_WIDE_16: case CONST_WIDE_32: case CONST_WIDE: case CONST_WIDE_HIGH16:
             case MOVE: case MOVE_FROM16: case MOVE_16:
@@ -328,6 +333,7 @@ final class AutomaticVmSelector {
             case INT_TO_DOUBLE: case LONG_TO_DOUBLE: case DOUBLE_TO_INT: case DOUBLE_TO_LONG:
             case DOUBLE_TO_FLOAT:
             case GOTO: case GOTO_16: case GOTO_32:
+            case PACKED_SWITCH: case SPARSE_SWITCH:
             case IF_EQZ: case IF_NEZ: case IF_LTZ: case IF_GEZ: case IF_GTZ: case IF_LEZ:
             case IF_EQ: case IF_NE: case IF_LT: case IF_GE: case IF_GT: case IF_LE:
             case RETURN: case RETURN_WIDE: case RETURN_VOID:

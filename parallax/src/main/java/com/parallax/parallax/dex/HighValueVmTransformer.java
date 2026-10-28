@@ -12,6 +12,8 @@ import com.android.tools.smali.dexlib2.iface.MethodImplementation;
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction;
+import com.android.tools.smali.dexlib2.iface.instruction.SwitchPayload;
+import com.android.tools.smali.dexlib2.iface.instruction.SwitchElement;
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction;
@@ -526,23 +528,98 @@ public final class HighValueVmTransformer {
             throw unsupported(signature, "register layout outside VM limits");
         }
 
+
+        // Compile Dalvik switch tables to native VM comparisons. Only bounded,
+        // integral switches are eligible; reference/object logic remains excluded.
         List<Instruction> insns = new ArrayList<>();
-        Map<Integer, Integer> addressToIndex = new LinkedHashMap<>();
+        Map<Integer, Instruction> originalAddresses = new LinkedHashMap<>();
         int address = 0;
+        boolean hasSwitch = false;
         for (Instruction i : impl.getInstructions()) {
-            addressToIndex.put(address, insns.size());
+            originalAddresses.put(address, i);
             insns.add(i);
+            if (isVmSwitch(i.getOpcode())) hasSwitch = true;
             address += i.getCodeUnits();
         }
-        List<VmOp> ops = new ArrayList<>(insns.size());
+        if (hasSwitch && registerCount == 255) {
+            throw unsupported(signature, "switch needs an additional VM register");
+        }
+        int prefixSize = hasSwitch ? parameterRegisters : 0;
+        Map<Integer, Integer> addressToIndex = new LinkedHashMap<>();
+        address = 0;
+        int nextPc = prefixSize;
+        for (Instruction i : insns) {
+            Opcode opcode = i.getOpcode();
+            if (!isVmSwitchPayload(opcode)) {
+                addressToIndex.put(address, nextPc);
+                if (isVmSwitch(opcode)) {
+                    SwitchPayload payload = resolveSwitchPayload(
+                            signature, i, address, originalAddresses);
+                    nextPc += 2 * payload.getSwitchElements().size();
+                } else nextPc++;
+            }
+            address += i.getCodeUnits();
+        }
+        List<VmOp> ops = new ArrayList<>(nextPc);
+        if (hasSwitch) {
+            // Inserting one scratch register shifts native parameter placement.
+            // Copy each raw parameter word back down once, at VM entry only.
+            int oldBase = registerCount - parameterRegisters;
+            for (int r = 0; r < parameterRegisters; r++) {
+                ops.add(v(OP_MOVE, oldBase + r, oldBase + r + 1, 0, 0, 0));
+            }
+        }
         address = 0;
         for (Instruction i : insns) {
-            ops.add(translate(signature, i, address, addressToIndex));
+            Opcode opcode = i.getOpcode();
+            if (isVmSwitchPayload(opcode)) {
+                // Payload is a data table, not executable Dalvik instructions.
+            } else if (isVmSwitch(opcode)) {
+                SwitchPayload payload = resolveSwitchPayload(
+                        signature, i, address, originalAddresses);
+                int tested = ((OneRegisterInstruction) i).getRegisterA();
+                for (SwitchElement element : payload.getSwitchElements()) {
+                    Integer destination = addressToIndex.get(address + element.getOffset());
+                    if (destination == null) {
+                        throw unsupported(signature, "switch targets non-executable instruction");
+                    }
+                    ops.add(v(OP_CONST, registerCount, 0, 0, element.getKey(), 0));
+                    ops.add(v(OP_IF_EQ, tested, registerCount, 0, 0, destination));
+                }
+            } else {
+                ops.add(translate(signature, i, address, addressToIndex));
+            }
             address += i.getCodeUnits();
         }
-        return new Program(methodId, registerCount,
+        return new Program(methodId, registerCount + (hasSwitch ? 1 : 0),
                 method.getParameterTypes().size() + (instance ? 1 : 0),
                 parameterRegisters, parameterTypes, returnType, uplift, signature, ops);
+    }
+
+
+    private static boolean isVmSwitch(Opcode op) {
+        return op == Opcode.PACKED_SWITCH || op == Opcode.SPARSE_SWITCH;
+    }
+
+    private static boolean isVmSwitchPayload(Opcode op) {
+        return op == Opcode.PACKED_SWITCH_PAYLOAD || op == Opcode.SPARSE_SWITCH_PAYLOAD;
+    }
+
+    private static SwitchPayload resolveSwitchPayload(String signature, Instruction instruction,
+             int address, Map<Integer, Instruction> originals) throws IOException {
+        int location = address + ((OffsetInstruction) instruction).getCodeOffset();
+        Instruction payload = originals.get(location);
+        Opcode expected = instruction.getOpcode() == Opcode.PACKED_SWITCH
+                ? Opcode.PACKED_SWITCH_PAYLOAD : Opcode.SPARSE_SWITCH_PAYLOAD;
+        if (payload == null || payload.getOpcode() != expected
+                || !(payload instanceof SwitchPayload)) {
+            throw unsupported(signature, "invalid or missing switch payload");
+        }
+        SwitchPayload out = (SwitchPayload) payload;
+        if (out.getSwitchElements().size() > 64) {
+            throw unsupported(signature, "switch exceeds 64 supported cases");
+        }
+        return out;
     }
 
     private static IOException unsupported(String signature, String why) {

@@ -79,3 +79,11 @@ trampoline; the original method body is removed, not restored. Unsupported
 object methods, invokes, arrays, monitors and exception handlers remain on the
 DPT path for compatibility. VM-converted logic is not unrecoverable: trained
 analysts can still reverse engineer equivalent behavior from the native VM.
+
+## Bounded numeric switch VM lowering
+
+Packed-switch and sparse-switch tables up to 64 cases now lower into native
+VM const/compare/branch operations. The original switch payload table is
+not kept as a Dalvik instruction body for successfully virtualized methods.
+Malformed payloads or targets cause a rejected conversion; no speculative
+in-memory DEX restoration is added. Native and device tests still required.
