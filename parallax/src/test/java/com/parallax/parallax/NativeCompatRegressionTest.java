@@ -37,7 +37,7 @@ public class NativeCompatRegressionTest {
         assertTrue(nativeSource.contains("env->DeleteLocalRef(bb)"));
         assertTrue(nativeSource.contains("env->DeleteLocalRef(elementObj)"));
         assertTrue(nativeSource.contains("env->DeleteLocalRef(oneElements)"));
-        assertTrue(nativeSource.contains("if (newDexElements == nullptr || env->ExceptionCheck())"));
+        assertTrue(nativeSource.contains("if (newDexElements == nullptr || clearPendingException(env))"));
     }
     @Test public void restorationWipesTemporaryPlaintextAndNeverGuessesBySize() throws Exception {
         String hooks = read("shell/src/main/cpp/parallax_hook.cpp");

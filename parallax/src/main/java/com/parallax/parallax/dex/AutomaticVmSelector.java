@@ -179,7 +179,7 @@ final class AutomaticVmSelector {
         int parameterRegisters = instance ? 1 : 0;
         for (CharSequence type : method.getParameterTypes()) {
             char kind;
-            if ("I".contentEquals(type)) kind = 'I';
+            if (HighValueVmTransformer.isInt32Primitive(type)) kind = 'I';
             else if ("J".contentEquals(type)) kind = 'J';
             else if ("F".contentEquals(type)) kind = 'F';
             else if ("D".contentEquals(type)) kind = 'D';
@@ -191,11 +191,13 @@ final class AutomaticVmSelector {
             parameterRegisters += (kind == 'J' || kind == 'D') ? 2 : 1;
         }
         String returnType = method.getReturnType().toString();
-        if (!"I".equals(returnType) && !"J".equals(returnType) && !"V".equals(returnType)
+        if (!HighValueVmTransformer.isInt32Primitive(returnType)
+                && !"J".equals(returnType) && !"V".equals(returnType)
                 && !"F".equals(returnType) && !"D".equals(returnType)) return null;
-        if (instance && !("I".equals(returnType) || "V".equals(returnType))) return null;
+        if (instance && !(HighValueVmTransformer.isInt32Primitive(returnType)
+                || "V".equals(returnType))) return null;
         if (hasLong && hasFloating) return null;
-        if (!"I".equals(returnType) && !"V".equals(returnType)) classic = true;
+        if (!HighValueVmTransformer.isInt32Primitive(returnType) && !"V".equals(returnType)) classic = true;
         char valueType = classic ? 'J' : 'I';
 
         MethodImplementation impl = method.getImplementation();

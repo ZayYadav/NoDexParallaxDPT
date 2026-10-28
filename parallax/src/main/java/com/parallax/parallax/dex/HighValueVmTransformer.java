@@ -25,6 +25,7 @@ import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstructio
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11n;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction12x;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22x;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction22b;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31i;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc;
@@ -430,6 +431,18 @@ public final class HighValueVmTransformer {
         return out.append(')').append(method.getReturnType()).toString();
     }
 
+    /** Narrow Z/B/S/C primitives use an ordinary 32-bit Dalvik/JNI register. */
+    static boolean isInt32Primitive(CharSequence type) {
+        return "I".contentEquals(type) || "Z".contentEquals(type)
+                || "B".contentEquals(type) || "S".contentEquals(type)
+                || "C".contentEquals(type);
+    }
+
+    private static boolean isNarrowPrimitive(String type) {
+        return "Z".equals(type) || "B".equals(type)
+                || "S".equals(type) || "C".equals(type);
+    }
+
     private static boolean requiresDoubleBridge(Method method, int returnType) {
         List<? extends CharSequence> types = method.getParameterTypes();
         if (types.isEmpty()) return false;
@@ -460,12 +473,13 @@ public final class HighValueVmTransformer {
             throw unsupported(signature, "maximum four VM argument slots (including receiver)");
         }
         if (instance) {
-            if (!("I".equals(method.getReturnType()) || "V".equals(method.getReturnType()))) {
-                throw unsupported(signature, "instance VM currently supports int/void return only");
+            if (!(isInt32Primitive(method.getReturnType())
+                    || "V".equals(method.getReturnType()))) {
+                throw unsupported(signature, "instance VM requires integral/void return");
             }
             for (CharSequence type : method.getParameterTypes()) {
-                if (!"I".contentEquals(type)) {
-                    throw unsupported(signature, "instance VM currently supports int parameters only");
+                if (!isInt32Primitive(type)) {
+                    throw unsupported(signature, "instance VM requires integral parameters");
                 }
             }
         }
@@ -479,11 +493,11 @@ public final class HighValueVmTransformer {
             String type = method.getParameterTypes().get(i).toString();
             int kind;
             int width;
-            if ("I".equals(type)) { kind = 0; width = 1; }
+            if (isInt32Primitive(type)) { kind = 0; width = 1; }
             else if ("J".equals(type)) { kind = 1; width = 2; hasLongParam = true; }
             else if ("F".equals(type)) { kind = 2; width = 1; hasFloatParam = true; }
             else if ("D".equals(type)) { kind = 3; width = 2; hasDoubleParam = true; }
-            else throw unsupported(signature, "v2 accepts only int, long, float or double parameters");
+            else throw unsupported(signature, "VM requires supported primitive parameter types");
             parameterRegisters += width;
             parameterTypes |= kind << ((i + (instance ? 1 : 0)) * 2);
         }
@@ -491,11 +505,11 @@ public final class HighValueVmTransformer {
         String returnTypeName = method.getReturnType().toString();
         int returnType;
         if ("V".equals(returnTypeName)) returnType = Program.RETURN_VOID;
-        else if ("I".equals(returnTypeName)) returnType = Program.RETURN_INT;
+        else if (isInt32Primitive(returnTypeName)) returnType = Program.RETURN_INT;
         else if ("J".equals(returnTypeName)) returnType = Program.RETURN_LONG;
         else if ("F".equals(returnTypeName)) returnType = Program.RETURN_FLOAT;
         else if ("D".equals(returnTypeName)) returnType = Program.RETURN_DOUBLE;
-        else throw unsupported(signature, "v2 return type must be int, long, float, double or void");
+        else throw unsupported(signature, "VM return must be supported primitive or void");
 
         boolean floating = hasFloatParam || hasDoubleParam
                 || returnType == Program.RETURN_FLOAT || returnType == Program.RETURN_DOUBLE;
@@ -728,7 +742,7 @@ public final class HighValueVmTransformer {
         boolean doubleKind = hasDoubleParam || "D".equals(returnType);
         boolean widened = !floating && hasIntParam && (hasLongParam || "J".equals(returnType));
         int returnCode = "V".equals(returnType) ? Program.RETURN_VOID
-                : "I".equals(returnType) ? Program.RETURN_INT
+                : isInt32Primitive(returnType) ? Program.RETURN_INT
                 : "J".equals(returnType) ? Program.RETURN_LONG
                 : "F".equals(returnType) ? Program.RETURN_FLOAT : Program.RETURN_DOUBLE;
         boolean uplift = floating && requiresDoubleBridge(method, returnCode);
@@ -740,7 +754,8 @@ public final class HighValueVmTransformer {
         for (CharSequence type : method.getParameterTypes()) {
             String value = type.toString();
             parameterRegisters += ("J".equals(value) || "D".equals(value)) ? 2 : 1;
-            bridgeParams.add(uplift ? "D" : (widened ? "J" : value));
+            bridgeParams.add(uplift ? "D" : (widened ? "J"
+                    : (isInt32Primitive(value) ? "I" : value)));
         }
 
         String bridgeName;
@@ -761,7 +776,8 @@ public final class HighValueVmTransformer {
         ImmutableMethodReference bridge = new ImmutableMethodReference(
                 bridgeClassSig, bridgeName, bridgeParams,
                 "V".equals(returnType) ? "V"
-                        : (uplift ? "D" : (widened ? "J" : returnType)));
+                        : (uplift ? "D" : (widened ? "J"
+                        : (isInt32Primitive(returnType) ? "I" : returnType))));
         int callRegisters = (widened || uplift) ? 1 + params * 2
                 : 1 + parameterRegisters + (instance ? 1 : 0);
 
@@ -837,7 +853,7 @@ public final class HighValueVmTransformer {
         } else if ("J".equals(returnType) || "D".equals(returnType)) {
             code.add(new ImmutableInstruction11x(Opcode.MOVE_RESULT_WIDE, 0));
             code.add(new ImmutableInstruction11x(Opcode.RETURN_WIDE, 0));
-        } else if ("I".equals(returnType) || "F".equals(returnType)) {
+        } else if (isInt32Primitive(returnType) || "F".equals(returnType)) {
             if (widened) {
                 code.add(new ImmutableInstruction11x(Opcode.MOVE_RESULT_WIDE, 0));
                 code.add(new ImmutableInstruction12x(Opcode.LONG_TO_INT, 0, 0));
@@ -848,6 +864,21 @@ public final class HighValueVmTransformer {
             }
         } else {
             code.add(new ImmutableInstruction10x(Opcode.RETURN_VOID));
+        }
+        // Verifier-compatible Z/B/S/C normalization resides in the short DEX stub.
+        // Original Dalvik method body is still absent from the rewritten DEX.
+        if (isNarrowPrimitive(returnType)) {
+            int finalIndex = code.size() - 1;
+            if (finalIndex < 0 || code.get(finalIndex).getOpcode() != Opcode.RETURN) {
+                throw new IllegalStateException("invalid narrow VM return trampoline");
+            }
+            if ("Z".equals(returnType)) {
+                code.add(finalIndex, new ImmutableInstruction22b(Opcode.AND_INT_LIT8, 0, 0, 1));
+            } else {
+                Opcode cast = "B".equals(returnType) ? Opcode.INT_TO_BYTE
+                        : "S".equals(returnType) ? Opcode.INT_TO_SHORT : Opcode.INT_TO_CHAR;
+                code.add(finalIndex, new ImmutableInstruction12x(cast, 0, 0));
+            }
         }
         return new ImmutableMethod(method.getDefiningClass(), method.getName(), method.getParameters(),
                 method.getReturnType(), method.getAccessFlags(), method.getAnnotations(),

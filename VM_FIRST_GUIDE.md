@@ -70,3 +70,12 @@ the native VM program, not the original Dalvik method, executes at runtime.
 Coverage remains measurable via the security report, and using a minimum
 percentage makes the build fail if conversion is insufficient. No local
 obfuscator can guarantee that an expert cannot reconstruct equivalent logic.
+
+## VM narrow-primitive coverage (v5)
+
+Supported Z/B/S/C parameter/return signatures now use the native jint bridge
+for eligible pure-integer methods. Return normalization occurs in a small Dalvik
+trampoline; the original method body is removed, not restored. Unsupported
+object methods, invokes, arrays, monitors and exception handlers remain on the
+DPT path for compatibility. VM-converted logic is not unrecoverable: trained
+analysts can still reverse engineer equivalent behavior from the native VM.
