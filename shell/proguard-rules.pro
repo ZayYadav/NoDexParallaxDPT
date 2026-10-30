@@ -36,6 +36,7 @@
 # The Java source name is deliberately descriptive only at build time. R8 maps this
 # exact native bridge to Parallax.Enc.CrackWarTeamMC; native member names stay fixed.
 -keep,allowobfuscation class parallax.vm.Parallax16 {
+    public static native java.lang.Object hvu(int, java.lang.Object[]);
     public static native int hvi0(int);
     public static native int hvi1(int, int);
     public static native int hvi2(int, int, int);

@@ -8,6 +8,9 @@ package parallax.vm;
 public final class Parallax16 {
     private Parallax16() {}
 
+    /** Stage-3 reference VM: boxed arguments, boxed (or null) result. */
+    public static native Object hvu(int methodId, Object[] args);
+
     public static native int hvi0(int methodId);
     public static native int hvi1(int methodId, int a0);
     public static native int hvi2(int methodId, int a0, int a1);

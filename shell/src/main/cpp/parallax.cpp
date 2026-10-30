@@ -4,6 +4,7 @@
 
 #include "parallax.h"
 #include "parallax_crypto.h"
+#include "parallax_vm_ref.h"
 #include "external/json/json.hpp"
 
 #include <memory>
@@ -202,6 +203,8 @@ PARALLAX_ENCRYPT void combineDexElement(JNIEnv* env, jclass __unused, jobject ta
 PARALLAX_ENCRYPT void combineDexElements(JNIEnv *env, jclass klass, jobject targetClassLoader) {
     clock_t cl = clock();
     const int apiLevel = android_get_device_api_level();
+
+    refVmSetClassLoader(env, targetClassLoader);
 
     if (apiLevel >= 26) {
         jobjectArray extraDexElements = makeInMemoryDexElements(env, targetClassLoader);

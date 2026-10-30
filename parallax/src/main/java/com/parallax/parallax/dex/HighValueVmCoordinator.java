@@ -4,6 +4,10 @@ import com.parallax.parallax.config.Const;
 import com.parallax.parallax.hardening.MandatoryMethods;
 import com.parallax.parallax.hardening.ProtectionReport;
 import com.parallax.parallax.util.LogUtils;
+import com.android.tools.smali.dexlib2.DexFileFactory;
+import com.android.tools.smali.dexlib2.Opcodes;
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
+import com.android.tools.smali.dexlib2.iface.Method;
 
 import java.io.File;
 import java.io.IOException;
@@ -12,7 +16,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Build-process coordinator for automatic classic-VM and four-layer-VM protection. */
 public final class HighValueVmCoordinator {
@@ -20,6 +26,7 @@ public final class HighValueVmCoordinator {
     private static final int VM4_ID_BASE = 0x40000001;
     private static final String VM4_ASSET = "Parallax.vm";
     private static final String CLASSIC_VM_ASSET = "Parallax.vmc";
+    private static final String REF_VM_ASSET = "Parallax.vmr";
 
     private static volatile String rulesPath;
     private static volatile boolean fullCoverage;
@@ -170,14 +177,8 @@ public final class HighValueVmCoordinator {
         ProtectionReport.getInstance().setAutoCritical(lastAnalysis, autoCriticalStrict);
         if (selection.getSelectedCount() == 0) {
             ProtectionReport.getInstance().addVmFallback("all",
-                    "no VM-safe eligible methods; every method stays on the DPT path");
-            ProtectionReport.getInstance().setVmCoverage(
-                    selection.getTotalCount(), selection.getEligibleCount(), 0,
-                    selection.getEligibleCount(), Math.max(0,
-                            selection.getTotalCount() - selection.getEligibleCount()));
-            prepared = true;
-            LogUtils.info("Automatic VM routing: no safe eligible methods; normal DPT path retained.");
-            return 0;
+                    "no classic VM-safe methods; reference VM still evaluates the DEX set");
+            LogUtils.info("Automatic classic VM routing found no candidates; reference VM will run.");
         }
 
         List<HighValueVmTransformer.Program> vmPrograms = new ArrayList<>();
@@ -238,7 +239,61 @@ public final class HighValueVmCoordinator {
             }
         }
 
-        int total = vmPrograms.size() + vm4Programs.size();
+        List<RefVmProgram> refPrograms = new ArrayList<>();
+        Set<String> virtualized = new HashSet<>();
+        virtualized.addAll(signatures(vmPrograms));
+        virtualized.addAll(signatures(vm4Programs));
+        int nextRefId = RefVmCompiler.REF_VM_ID_BASE;
+        List<File> refDexes = new ArrayList<>();
+        List<List<Method>> refSelections = new ArrayList<>();
+        int refCandidateCount = 0;
+        for (File dex : dexFiles) {
+            try {
+                DexBackedDexFile parsed = DexFileFactory.loadDexFile(dex, Opcodes.getDefault());
+                List<Method> candidates = RefVmCompiler.select(
+                        parsed, RefVmCompiler.MAX_PROGRAMS, virtualized);
+                refDexes.add(dex);
+                refSelections.add(candidates);
+                refCandidateCount += candidates.size();
+            } catch (IOException | RuntimeException analysisFailure) {
+                ProtectionReport.getInstance().addVmFallback(dex.getName(),
+                        "reference VM analysis failed: " + analysisFailure.getMessage());
+            }
+        }
+
+        // Target roughly half of the remaining DEX methods, capped by the program budget.
+        int refBudget = Math.min(RefVmCompiler.MAX_PROGRAMS, refCandidateCount / 2);
+        for (int i = 0; i < refDexes.size() && refBudget > 0; i++) {
+            File dex = refDexes.get(i);
+            List<Method> candidates = refSelections.get(i);
+            if (candidates.isEmpty()) continue;
+            int take = Math.min(refBudget, candidates.size());
+            List<Method> chosen = new ArrayList<>(candidates.subList(0, take));
+            File rewritten = new File(dex.getAbsolutePath() + ".auto-vmr.dex");
+            try {
+                RefVmCompiler.Result result = RefVmCompiler.transform(
+                        dex, rewritten, chosen, nextRefId, FIXED_VM_BRIDGE_SIG);
+                if (!result.getPrograms().isEmpty()) {
+                    Files.move(rewritten.toPath(), dex.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING);
+                    nextRefId = result.getNextId();
+                    for (RefVmProgram program : result.getPrograms()) {
+                        virtualized.add(program.getSignature());
+                        refPrograms.add(program);
+                    }
+                    refBudget -= result.getPrograms().size();
+                }
+            } catch (IOException | RuntimeException referenceFailure) {
+                ProtectionReport.getInstance().addVmFallback(dex.getName(),
+                        "reference VM fell back for this DEX: " + referenceFailure.getMessage());
+                LogUtils.info("Reference VM fallback for %s: %s", dex.getName(),
+                        referenceFailure.getMessage());
+            } finally {
+                Files.deleteIfExists(rewritten.toPath());
+            }
+        }
+
+        int total = vmPrograms.size() + vm4Programs.size() + refPrograms.size();
         if (total == 0) {
             ProtectionReport.getInstance().setVmCoverage(
                     selection.getTotalCount(), selection.getEligibleCount(), 0,
@@ -252,28 +307,34 @@ public final class HighValueVmCoordinator {
         File assets = ensureAssets(workspace);
         File classicPayload = new File(assets, CLASSIC_VM_ASSET);
         File vm4Payload = new File(assets, VM4_ASSET);
+        File refPayload = new File(assets, REF_VM_ASSET);
         if (vmPrograms.isEmpty()) Files.deleteIfExists(classicPayload.toPath());
         else HighValueVmTransformer.writeEncryptedPayload(classicPayload, vmPrograms, encKey);
         if (vm4Programs.isEmpty()) Files.deleteIfExists(vm4Payload.toPath());
         else HighValueVmFourLayerCodec.writeEncryptedPayload(vm4Payload, vm4Programs, encKey);
+        if (refPrograms.isEmpty()) Files.deleteIfExists(refPayload.toPath());
+        else RefVmCodec.writeEncryptedPayload(refPayload, refPrograms, encKey);
 
         List<String> verified = new ArrayList<>();
         verified.addAll(signatures(vmPrograms));
         verified.addAll(signatures(vm4Programs));
+        for (RefVmProgram program : refPrograms) {
+            if (program.getSignature() != null) verified.add(program.getSignature());
+        }
         MandatoryMethods.recordVmVerified(verified);
         ProtectionReport.getInstance().recordVmSignatures(verified);
 
         prepared = true;
         int unsupported = Math.max(0, selection.getTotalCount() - selection.getEligibleCount());
-        int routed = vmPrograms.size() + vm4Programs.size();
+        int routed = vmPrograms.size() + vm4Programs.size() + refPrograms.size();
         int totalMethods = selection.getTotalCount();
         int deferred = Math.max(0, selection.getEligibleCount() - routed);
         double coverage = totalMethods == 0 ? 0.0 : (routed * 100.0) / totalMethods;
         ProtectionReport.getInstance().setVmCoverage(
                 totalMethods, selection.getEligibleCount(), routed, deferred, unsupported);
         LogUtils.info(
-                "Automatic VM routing complete: VM=%d VM4=%d routed=%d eligible=%d deferred=%d total=%d unsupported=%d coverage=%.1f%%",
-                vmPrograms.size(), vm4Programs.size(), routed,
+                "Automatic VM routing complete: VM=%d VM4=%d REF=%d routed=%d eligible=%d deferred=%d total=%d unsupported=%d coverage=%.1f%%",
+                vmPrograms.size(), vm4Programs.size(), refPrograms.size(), routed,
                 selection.getEligibleCount(), deferred, totalMethods, unsupported, coverage);
         if (fullCoverage) {
             LogUtils.info("Full-coverage request: routed=%d eligible=%d deferred=%d unsupported=%d; "

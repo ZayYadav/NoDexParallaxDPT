@@ -252,7 +252,7 @@ jobs:
             fi
 
             EXPORTS=$("$NM" -D --defined-only "$SO" | awk '{print $3}' | sed '/^$/d' | sort -u)
-            UNEXPECTED=$(printf '%s\n' "$EXPORTS" | grep -Ev '^(JNI_OnLoad|PARALLAX_UNKNOWN_DATA|Java_Parallax_Enc_CrackWarTeamMC_(hvi|hvv|hvj|hvjv|hvf|hvfv|hvd|hvdv)[0-4])$' || true)
+            UNEXPECTED=$(printf '%s\n' "$EXPORTS" | grep -Ev '^(JNI_OnLoad|PARALLAX_UNKNOWN_DATA|Java_Parallax_Enc_CrackWarTeamMC_hvu|Java_Parallax_Enc_CrackWarTeamMC_(hvi|hvv|hvj|hvjv|hvf|hvfv|hvd|hvdv)[0-4])$' || true)
             if [ -n "$UNEXPECTED" ]; then
               echo "Unexpected exported native symbols in $SO:" >&2
               printf '%s\n' "$UNEXPECTED" >&2
@@ -274,6 +274,10 @@ jobs:
                 }
               done
             done
+            printf '%s\n' "$EXPORTS" | grep -qx 'Java_Parallax_Enc_CrackWarTeamMC_hvu' || {
+              echo "Missing CrackWarTeamMC reference-VM JNI export: hvu" >&2
+              exit 1
+            }
 
             if "$READELF" -SW "$SO" | grep -q '[[:space:]]\.symtab[[:space:]]'; then
               echo "Release $SO still contains a static symbol table" >&2

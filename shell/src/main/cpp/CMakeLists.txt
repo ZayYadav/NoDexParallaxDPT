@@ -14,6 +14,7 @@ set(PARALLAX_NATIVE_SOURCE
         parallax_runtime_guard.cpp
         parallax_policy.cpp
         parallax_vm_classic_runtime.cpp
+        parallax_vm_ref.cpp
         parallax_vm4_runtime.cpp
         parallax_vm_dispatch.cpp
         parallax_vm_exports.cpp
