@@ -795,17 +795,6 @@ static bool isDirectInvoke(uint8_t opcode) {
             || opcode == R_INVOKE_SUPER || opcode == R_INVOKE_SUPER_RANGE;
 }
 
-static uint8_t invokeRegister(const RefOp &op, int index) {
-    switch (index) {
-        case 0: return op.a;
-        case 1: return op.b;
-        case 2: return op.c;
-        case 3: return op.d;
-        case 4: return op.e;
-        default: return 0xff;
-    }
-}
-
 static bool execute(JNIEnv *env, const RefProgram &program, Parsed &parsed,
                     jobjectArray args, ExecResult &result) {
     std::vector<Slot> slots(program.registers);
