@@ -410,7 +410,7 @@ static std::vector<uint8_t> deriveProgramKey(uint32_t id) {
 }
 
 static bool verifyTag(const RefProgram &program, const std::vector<uint8_t> &key) {
-    std::string label = AY_OBFUSCATE("Parallax/refvm/tag/v1/");
+    std::string label = std::string(AY_OBFUSCATE("Parallax/refvm/tag/v1/"));
     std::vector<uint8_t> material;
     material.reserve(label.size() + program.nonce.size() + program.cipher.size());
     material.insert(material.end(), label.begin(), label.end());
@@ -631,8 +631,10 @@ static bool fieldAccess(JNIEnv *env, const FieldRef &field, bool isStatic, bool 
     }
     jfieldID id = isStatic ? env->GetStaticFieldID(cls, field.name.c_str(), field.type.c_str())
                            : env->GetFieldID(cls, field.name.c_str(), field.type.c_str());
-    env->DeleteLocalRef(cls);
-    if (env->ExceptionCheck() || id == nullptr) return false;
+    if (env->ExceptionCheck() || id == nullptr) {
+        env->DeleteLocalRef(cls);
+        return false;
+    }
 
     const std::string &type = field.type;
     if (type == "J") {
@@ -699,7 +701,9 @@ static bool fieldAccess(JNIEnv *env, const FieldRef &field, bool isStatic, bool 
             slot.kind = K_REF;
         }
     }
-    return !env->ExceptionCheck();
+    bool ok = !env->ExceptionCheck();
+    env->DeleteLocalRef(cls);
+    return ok;
 }
 
 static jobject newArray(JNIEnv *env, const std::string &descriptor, jint length) {
@@ -813,13 +817,13 @@ static bool execute(JNIEnv *env, const RefProgram &program, Parsed &parsed,
     }
 
     int base = static_cast<int>(program.registers) - program.parameterRegisters;
-    int register = base;
+    int slotReg = base;
     int slotIndex = 0;
     if (program.instance) {
         jobject self = env->GetObjectArrayElement(args, 0);
-        slots[register].ref = self;
-        slots[register].kind = K_REF;
-        register++;
+        slots[slotReg].ref = self;
+        slots[slotReg].kind = K_REF;
+        slotReg++;
         slotIndex++;
     }
     for (size_t i = 0; i < program.paramKinds.size(); ++i) {
@@ -827,36 +831,36 @@ static bool execute(JNIEnv *env, const RefProgram &program, Parsed &parsed,
         switch (program.paramKinds[i]) {
             case 0: {
                 jint v = value == nullptr ? 0 : env->CallIntMethod(value, g_cache.intValue);
-                slots[register].bits = (uint32_t) v;
-                slots[register].kind = K_NUM;
-                register += 1;
+                slots[slotReg].bits = (uint32_t) v;
+                slots[slotReg].kind = K_NUM;
+                slotReg += 1;
                 break;
             }
             case 1: {
                 jlong v = value == nullptr ? 0 : env->CallLongMethod(value, g_cache.longValue);
-                slots[register].bits = (uint64_t) v;
-                slots[register].kind = K_NUM;
-                register += 2;
+                slots[slotReg].bits = (uint64_t) v;
+                slots[slotReg].kind = K_NUM;
+                slotReg += 2;
                 break;
             }
             case 2: {
                 jfloat v = value == nullptr ? 0 : env->CallFloatMethod(value, g_cache.floatValue);
-                slots[register].bits = bitsFromFloat(v);
-                slots[register].kind = K_NUM;
-                register += 1;
+                slots[slotReg].bits = bitsFromFloat(v);
+                slots[slotReg].kind = K_NUM;
+                slotReg += 1;
                 break;
             }
             case 3: {
                 jdouble v = value == nullptr ? 0 : env->CallDoubleMethod(value, g_cache.doubleValue);
-                slots[register].bits = bitsFromDouble(v);
-                slots[register].kind = K_NUM;
-                register += 2;
+                slots[slotReg].bits = bitsFromDouble(v);
+                slots[slotReg].kind = K_NUM;
+                slotReg += 2;
                 break;
             }
             default: {
-                slots[register].ref = value;
-                slots[register].kind = K_REF;
-                register += 1;
+                slots[slotReg].ref = value;
+                slots[slotReg].kind = K_REF;
+                slotReg += 1;
                 break;
             }
         }
@@ -1167,8 +1171,6 @@ static bool execute(JNIEnv *env, const RefProgram &program, Parsed &parsed,
                 }
                 std::vector<jvalue> jargs(method.args.size());
                 int index = isStatic ? 0 : 1;
-                int firstParam = regAt(index);
-                (void) firstParam;
                 for (size_t i = 0; i < method.args.size(); ++i) {
                     const std::string &type = method.args[i];
                     uint8_t r = regAt(index);
@@ -1195,6 +1197,7 @@ static bool execute(JNIEnv *env, const RefProgram &program, Parsed &parsed,
                         && slots[regAt(0)].kind == K_PENDING) {
                     jclass pending = static_cast<jclass>(slots[regAt(0)].ref);
                     jobject created = env->NewObjectA(pending, mid, jargs.data());
+                    env->DeleteLocalRef(pending);
                     env->DeleteLocalRef(cls);
                     if (env->ExceptionCheck()) return false;
                     slots[regAt(0)].ref = created;
@@ -1203,9 +1206,6 @@ static bool execute(JNIEnv *env, const RefProgram &program, Parsed &parsed,
                     pc++; break;
                 }
 
-                switch (program.returnType == RET_VOID ? RET_VOID : 0) {
-                    default: break;
-                }
                 if (method.ret == "V") {
                     if (isStatic) env->CallStaticVoidMethodA(cls, mid, jargs.data());
                     else if (isDirectInvoke(op.opcode)) env->CallNonvirtualVoidMethodA(receiver, cls, mid, jargs.data());
@@ -1342,7 +1342,7 @@ jobject highValueVmRefHvu(JNIEnv *env, jclass, jint methodId, jobjectArray args)
     }
     secure_zero(plain.data(), plain.size());
 
-    if (env->PushLocalFrame(1024) != 0) return nullptr;
+    if (env->PushLocalFrame(16384) != 0) return nullptr;
     ExecResult result;
     bool ok = execute(env, program, parsed, args, result);
     if (!ok) {
