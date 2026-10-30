@@ -80,6 +80,11 @@ usage: java -jar parallax.jar [option] -f <package_file>
                              in this file is protected by the native VM or the DPT
                              method vault. One signature per line; # starts a
                              comment. APK only.
+    --require-zero-bytecode  Fail the build unless every method body that existed in
+                             the app DEXes was moved out (native VM trampoline) or
+                             stubbed (DPT vault). The shipped DEX then holds no
+                             original bytecode, so a DEX dump only yields stubs.
+                             Incompatible with -K. APK only.
     --strict-auto            Fail the build when the automatic analyzer finds a
                              HIGH-value method with neither verified native VM nor
                              DPT coverage. Default is compatible: the risk is
@@ -134,6 +139,25 @@ usage: java -jar parallax.jar [option] -f <package_file>
   hashes, signing mode, VM/DPT coverage, deferred methods and every audit result;
 - overwrites and erases the workspace and every intermediate artifact;
 - writes `<output>.oneway` with the input/output SHA-256 identities for auditing.
+
+## Zero-bytecode gate
+
+`--require-zero-bytecode` turns "no recoverable code in the APK" into a build invariant.
+After DPT extraction the packer verifies that every method body that existed in the app
+DEXes was either moved into the native VM (JNI trampoline) or hollowed into the DPT vault
+(stub). Any body that stays in place aborts the build with the offending signatures:
+
+- classes matched by `-r/--rules-file` or the built-in compatibility list (skipped by
+  design, so narrow the rules file if a bundled library must be fully stubbed);
+- `-K/--keep-classes` split DEXes;
+- methods sharing one `code_off` (shared bodies are never extracted);
+- bodies too small to hold the return stub.
+
+The result is audited as `zero-bytecode` and counted as `residual_code` in the security
+report. A green build therefore guarantees that the shipped DEX contains stubs only: a
+dump of the APK or of the loaded DEX yields no original method body, even before runtime
+hardening is considered. The flag is intentionally strict; use it when full VM/DPT
+coverage matters more than startup time or third-party library exclusions.
 
 ## Automatic critical-method analysis
 

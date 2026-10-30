@@ -50,6 +50,7 @@ public final class ProtectionReport {
     private final AtomicInteger dptExcluded = new AtomicInteger();
     private final AtomicInteger dptDeferred = new AtomicInteger();
     private final AtomicInteger dptDuplicateCode = new AtomicInteger();
+    private final Set<String> residualCode = ConcurrentHashMap.newKeySet();
 
     private final Map<String, String> inputDexHashes = new ConcurrentHashMap<>();
     private final Map<String, String> signing = new ConcurrentHashMap<>();
@@ -116,6 +117,7 @@ public final class ProtectionReport {
         dptExcluded.set(0);
         dptDeferred.set(0);
         dptDuplicateCode.set(0);
+        residualCode.clear();
         vm = VmCoverage.EMPTY;
         inputDexHashes.clear();
         if (dexHashes != null) {
@@ -164,6 +166,37 @@ public final class ProtectionReport {
         if (signature != null && !signature.isEmpty()) {
             dptSignatures.add(signature);
         }
+    }
+
+    /**
+     * Methods whose original Dalvik body is still present in the shipped DEX. Empty means
+     * the DEX carries no original bytecode at all: every body was stubbed or VM-routed.
+     */
+    public void recordResidualCode(Collection<String> signatures) {
+        if (signatures == null) {
+            return;
+        }
+        for (String signature : signatures) {
+            if (signature != null && !signature.isEmpty()) {
+                residualCode.add(signature);
+            }
+        }
+    }
+
+    public int residualCodeCount() {
+        return residualCode.size();
+    }
+
+    public List<String> residualCodeSample(int limit) {
+        List<String> out = new ArrayList<>();
+        for (String signature : residualCode) {
+            if (out.size() >= limit) {
+                break;
+            }
+            out.add(signature);
+        }
+        Collections.sort(out);
+        return out;
     }
 
     public void recordDptSignatures(Collection<String> signatures) {
@@ -328,6 +361,7 @@ public final class ProtectionReport {
             methods.put("dpt_protected", protectedMethods());
             methods.put("dpt_deferred", deferredMethods());
             methods.put("dpt_duplicate_code", dptDuplicateCode.get());
+            methods.put("residual_code", residualCode.size());
             methods.put("vm_routed", vm.routed);
             methods.put("vm_eligible", vm.eligible);
             methods.put("vm_deferred", vm.deferred);
@@ -375,6 +409,7 @@ public final class ProtectionReport {
             text.append("methods_excluded=").append(dptExcluded.get()).append('\n');
             text.append("methods_dpt_protected=").append(protectedMethods()).append('\n');
             text.append("methods_dpt_deferred=").append(deferredMethods()).append('\n');
+            text.append("methods_residual_code=").append(residualCode.size()).append('\n');
             text.append("methods_vm_routed=").append(vm.routed).append('\n');
             text.append("methods_vm_eligible=").append(vm.eligible).append('\n');
             text.append("methods_vm_deferred=").append(vm.deferred).append('\n');

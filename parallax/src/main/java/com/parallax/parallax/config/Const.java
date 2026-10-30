@@ -50,6 +50,8 @@ public class Const {
     public static final String OPTION_ONE_WAY_LONG = "one-way";
     public static final String ONE_WAY_SEAL_SUFFIX = ".oneway";
 
+    public static final String OPTION_REQUIRE_ZERO_BYTECODE_LONG = "require-zero-bytecode";
+
     public static final String OPTION_DISABLE_FRIDA_DETECT_LONG = "disable-frida-detect";
     public static final String OPTION_DISABLE_CRC_DETECT_LONG = "disable-crc-detect";
     public static final String OPTION_DISABLE_ANTI_DEBUG_LONG = "disable-anti-debug";

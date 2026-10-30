@@ -462,6 +462,9 @@ public class Apk extends AndroidPackage {
 
             String assetsPath = apk.getOutAssetsDir(apkMainProcessPath).getAbsolutePath();
             apk.extractDexCode(apkMainProcessPath, assetsPath);
+            if (apk.isRequireZeroBytecode()) {
+                apk.enforceZeroBytecode();
+            }
             sealCodeItemPayload(apk, apkMainProcessPath, encKey);
             apk.addJunkCodeDex(apkMainProcessPath);
             apk.compressDexFiles(apkMainProcessPath);

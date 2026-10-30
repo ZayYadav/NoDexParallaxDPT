@@ -150,6 +150,10 @@ public class Parallax {
                 "Fail the build when the automatic critical-method analyzer finds a HIGH-value "
                         + "method with neither verified native VM nor DPT coverage. Default is "
                         + "compatible: record the risk in the report and continue. APK only.\n"));
+        options.addOption(new Option(null, Const.OPTION_REQUIRE_ZERO_BYTECODE_LONG, false,
+                "Fail the build unless every method body originally present in the app DEXes was moved "
+                        + "out (native VM) or stubbed (DPT vault), so the shipped DEX holds no original "
+                        + "bytecode. Incompatible with -K/--keep-classes. APK only.\n"));
         options.addOption(new Option(null, Const.OPTION_ONE_WAY_LONG, false,
                 "One-way seal: refuse already-protected inputs, forbid -K/--keep-classes, keep every runtime "
                         + "check enabled, audit the output for original DEX bytes, write machine-readable and "
@@ -212,9 +216,22 @@ public class Parallax {
             setExpectedSignSha256(expectedSign);
 
             boolean oneWaySeal = commandLine.hasOption(Const.OPTION_ONE_WAY_LONG);
+            boolean requireZeroBytecode = commandLine.hasOption(Const.OPTION_REQUIRE_ZERO_BYTECODE_LONG);
             boolean autoCriticalStrict = commandLine.hasOption(OPTION_AUTO_CRITICAL_STRICT);
             if (autoCriticalStrict && !filePath.endsWith(".apk")) {
                 usage(options, "--strict-auto is currently APK-only.");
+                return null;
+            }
+            if (requireZeroBytecode && !filePath.endsWith(".apk")) {
+                usage(options, "--require-zero-bytecode is currently APK-only.");
+                return null;
+            }
+            if (requireZeroBytecode && commandLine.hasOption(Const.OPTION_KEEP_CLASSES)) {
+                usage(options, "--require-zero-bytecode cannot be combined with -K/--keep-classes; kept method bodies stay in the DEX.");
+                return null;
+            }
+            if (requireZeroBytecode && commandLine.hasOption(Const.OPTION_DUMP_CODE_LONG)) {
+                usage(options, "--require-zero-bytecode cannot be combined with --dump-code; the dump writes the original bytecode.");
                 return null;
             }
             if (oneWaySeal && commandLine.hasOption(Const.OPTION_KEEP_CLASSES)) {
@@ -270,6 +287,7 @@ public class Parallax {
                         .protectConfigFile(commandLine.getOptionValue(Const.OPTION_PROTECT_CONFIG))
                         .verifySign(commandLine.hasOption(Const.OPTION_VERIFY_SIGN) || expectedSign != null)
                         .oneWaySeal(oneWaySeal)
+                        .requireZeroBytecode(requireZeroBytecode)
                         .autoCriticalStrict(autoCriticalStrict)
                         .riskCheckFlags(riskCheckFlags)
                         .build();

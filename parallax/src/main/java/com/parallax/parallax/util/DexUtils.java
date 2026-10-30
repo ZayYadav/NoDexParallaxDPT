@@ -243,10 +243,22 @@ public class DexUtils {
         public int deferredMethods;
         public int duplicateCodeMethods;
         public final boolean collectSignatures;
+        public final boolean collectResidual;
         public final Set<String> protectedSignatures = new HashSet<>();
+        /**
+         * Canonical signatures of methods whose original Dalvik body stays inside the
+         * shipped DEX (rule-excluded classes, shared code offsets, or bodies that do not
+         * fit the stub). Only filled when {@link #collectResidual} is requested.
+         */
+        public final Set<String> residualSignatures = new HashSet<>();
 
         public MethodStats(boolean collectSignatures) {
+            this(collectSignatures, false);
+        }
+
+        public MethodStats(boolean collectSignatures, boolean collectResidual) {
             this.collectSignatures = collectSignatures;
+            this.collectResidual = collectResidual;
         }
     }
 
@@ -297,6 +309,14 @@ public class DexUtils {
                     stats.totalMethods += methods.length;
                     if (excluded) {
                         stats.excludedMethods += methods.length;
+                        if (stats.collectResidual) {
+                            for (ClassData.Method method : methods) {
+                                if (method.getCodeOffset() != 0) {
+                                    stats.residualSignatures.add(
+                                            methodSignature(dex, classDef, method));
+                                }
+                            }
+                        }
                     }
                 }
                 // Skip exclude classes name
@@ -315,11 +335,17 @@ public class DexUtils {
                         LogUtils.noisy("codeoff 0x%x appear many times", method.getCodeOffset());
                         if (stats != null) {
                             stats.duplicateCodeMethods++;
+                            if (stats.collectResidual) {
+                                stats.residualSignatures.add(
+                                        methodSignature(dex, classDef, method));
+                            }
                         }
                         continue;
                     }
 
-                    Instruction instruction = extractMethod(dex, randomAccessFile, classDef, method, smaller);
+                    boolean[] bodyLeftInPlace = new boolean[1];
+                    Instruction instruction = extractMethod(dex, randomAccessFile, classDef,
+                            method, smaller, bodyLeftInPlace);
                     if(instruction != null) {
                         instructionList.add(instruction);
                         if (stats != null) {
@@ -333,6 +359,10 @@ public class DexUtils {
                         putToJSON(classJSONArray, instruction);
                     } else if (stats != null) {
                         stats.deferredMethods++;
+                        if (stats.collectResidual && bodyLeftInPlace[0]) {
+                            stats.residualSignatures.add(
+                                    methodSignature(dex, classDef, method));
+                        }
                     }
                 }
 
@@ -398,13 +428,16 @@ public class DexUtils {
      * @param dex dex struct
      * @param outRandomAccessFile out file
      * @param method will extract method
+     * @param bodyLeftInPlace optional out-flag, set when a non-empty body could not be
+     *                        extracted and therefore keeps its original bytecode
      * @return a insns
      */
     private static Instruction extractMethod(Dex dex,
                                              RandomAccessFile outRandomAccessFile,
                                              ClassDef classDef,
                                              ClassData.Method method,
-                                             boolean obfuscateIns) throws Exception {
+                                             boolean obfuscateIns,
+                                             boolean[] bodyLeftInPlace) throws Exception {
 
         String returnTypeName = dex.typeNames().get(dex.protoIds().get(dex.methodIds().get(method.getMethodIndex()).getProtoIndex()).getReturnTypeIndex());
         String methodName = dex.strings().get(dex.methodIds().get(method.getMethodIndex()).getNameIndex());
@@ -441,6 +474,9 @@ public class DexUtils {
                     insnsCapacity * 2,
                     returnByteCodes.length);
 
+            if (bodyLeftInPlace != null && bodyLeftInPlace.length > 0) {
+                bodyLeftInPlace[0] = true;
+            }
             return null;
         }
         //Here, MethodIndex corresponds to the index of the method_ids area

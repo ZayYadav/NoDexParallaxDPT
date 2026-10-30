@@ -75,6 +75,7 @@ public abstract class AndroidPackage {
         public boolean verifySign = false;
         public boolean oneWaySeal = false;
         public boolean autoCriticalStrict = false;
+        public boolean requireZeroBytecode = false;
         public int riskCheckFlags = 0;
 
         public Builder filePath(String path) {
@@ -119,6 +120,11 @@ public abstract class AndroidPackage {
 
         public Builder autoCriticalStrict(boolean autoCriticalStrict) {
             this.autoCriticalStrict = autoCriticalStrict;
+            return this;
+        }
+
+        public Builder requireZeroBytecode(boolean requireZeroBytecode) {
+            this.requireZeroBytecode = requireZeroBytecode;
             return this;
         }
 
@@ -175,6 +181,7 @@ public abstract class AndroidPackage {
     private boolean verifySign = false;
     private boolean oneWaySeal = false;
     private boolean autoCriticalStrict = false;
+    private boolean requireZeroBytecode = false;
     private int riskCheckFlags = 0;
     private volatile String lastBuiltPackagePath = null;
     protected OneWaySeal.Session oneWaySession = null;
@@ -195,6 +202,7 @@ public abstract class AndroidPackage {
         setVerifySign(builder.verifySign);
         setOneWaySeal(builder.oneWaySeal);
         setAutoCriticalStrict(builder.autoCriticalStrict);
+        setRequireZeroBytecode(builder.requireZeroBytecode);
         setRiskCheckFlags(builder.riskCheckFlags);
     }
 
@@ -212,6 +220,14 @@ public abstract class AndroidPackage {
 
     public boolean isAutoCriticalStrict() {
         return autoCriticalStrict;
+    }
+
+    public void setRequireZeroBytecode(boolean requireZeroBytecode) {
+        this.requireZeroBytecode = requireZeroBytecode;
+    }
+
+    public boolean isRequireZeroBytecode() {
+        return requireZeroBytecode;
     }
 
     public String getLastBuiltPackagePath() {
@@ -768,13 +784,14 @@ public abstract class AndroidPackage {
                 File extractedDexFile = new File(dexFile.getParent(), extractedDexName);
 
                 boolean obfuscate = !isSmaller();
-                DexUtils.MethodStats stats = new DexUtils.MethodStats(true);
+                DexUtils.MethodStats stats = new DexUtils.MethodStats(true, isRequireZeroBytecode());
                 List<Instruction> ret = DexUtils.extractAllMethods(dexFile, extractedDexFile, getPackageName(), isDumpCode(), obfuscate, stats);
                 instructionMap.put(dexNo, ret);
                 ProtectionReport.getInstance().addDptStats(stats.totalMethods,
                         stats.protectedMethods, stats.excludedMethods,
                         stats.deferredMethods, stats.duplicateCodeMethods);
                 ProtectionReport.getInstance().recordDptSignatures(stats.protectedSignatures);
+                ProtectionReport.getInstance().recordResidualCode(stats.residualSignatures);
 
                 File dexFileRightHashes = new File(dexFile.getParent(), FileUtils.getNewFileSuffix(dexFile.getName(),"dat"));
 
@@ -1232,6 +1249,30 @@ public abstract class AndroidPackage {
         }
     }
 
+    /**
+     * Fail-closed check for {@code --require-zero-bytecode}. After DPT extraction every
+     * method body that existed in the app DEXes must have been moved out: VM-routed
+     * methods are native trampolines, DPT methods are stubbed. Anything still holding
+     * original bytecode (rule-excluded classes, shared code offsets, bodies that do not
+     * fit the stub) aborts the build before packaging, so the shipped DEX never contains
+     * recoverable app code.
+     */
+    public void enforceZeroBytecode() {
+        ProtectionReport report = ProtectionReport.getInstance();
+        int residual = report.residualCodeCount();
+        if (residual > 0) {
+            report.addAudit("zero-bytecode", false,
+                    residual + " method(s) keep original DEX bytecode");
+            throw new IllegalStateException("Zero-bytecode gate rejected the build: "
+                    + residual + " method(s) still carry original bytecode in the shipped DEX ("
+                    + String.join(", ", report.residualCodeSample(20)) + "). "
+                    + "Remove the exclusion or route them through the native VM.");
+        }
+        report.addAudit("zero-bytecode", true,
+                "0 methods keep original DEX bytecode; every body is stubbed or VM-routed");
+        LogUtils.info("Zero-bytecode gate passed: no original DEX body remains.");
+    }
+
     public void protect() throws IOException {
         MandatoryMethods.beginBuild();
         String path = "shell-files";
@@ -1247,6 +1288,15 @@ public abstract class AndroidPackage {
         if(!willProtectFile.exists()){
             String msg = String.format(Locale.US, "File not exists: %s", getFilePath());
             throw new FileNotFoundException(msg);
+        }
+
+        if (isRequireZeroBytecode()) {
+            if (isKeepClasses()) {
+                throw new IllegalStateException("Zero-bytecode gate cannot keep classes; kept bodies stay in the DEX.");
+            }
+            if (isDumpCode()) {
+                throw new IllegalStateException("Zero-bytecode gate cannot combine with --dump-code; the JSON dump is the original bytecode.");
+            }
         }
 
         if (isOneWaySeal()) {
