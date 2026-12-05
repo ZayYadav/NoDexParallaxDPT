@@ -44,16 +44,34 @@ bool decryptRuntimeBitcode() {
     // only a file offset and is not guaranteed to remain equal after linker/layout changes.
     auto *target = reinterpret_cast<uint8_t *>(info.dli_fbase) + section.sh_addr;
     const size_t size = static_cast<size_t>(section.sh_size);
-
-    // W^X: never request writable + executable memory at the same time. Modern Android
-    // and hardened OEM kernels may reject RWX even for a private app mapping.
-    if (parallax_mprotect(target, target + size, PROT_READ | PROT_WRITE) != 0) {
+    if (size == 0) {
         return false;
     }
 
+    const uintptr_t pageSize = static_cast<uintptr_t>(get_cache_page_size());
+    const uintptr_t mapStart = PARALLAX_PAGE_START(reinterpret_cast<uintptr_t>(target));
+    const uintptr_t mapEnd = PARALLAX_PAGE_START(
+            reinterpret_cast<uintptr_t>(target) + size - 1) + pageSize;
+    const size_t mapSize = mapEnd - mapStart;
+
+    auto *original = static_cast<uint8_t *>(malloc(mapSize));
+    if (original == nullptr) {
+        return false;
+    }
+    memcpy(original, reinterpret_cast<const void *>(mapStart), mapSize);
+
+    auto *replacement = static_cast<uint8_t *>(mmap(
+            reinterpret_cast<void *>(mapStart), mapSize, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+    if (replacement == MAP_FAILED) {
+        free(original);
+        return false;
+    }
+    memcpy(replacement, original, mapSize);
+    free(original);
+
     auto *plain = static_cast<uint8_t *>(malloc(size));
     if (plain == nullptr) {
-        parallax_mprotect(target, target + size, PROT_READ | PROT_EXEC);
         return false;
     }
 
@@ -64,14 +82,15 @@ bool decryptRuntimeBitcode() {
     memcpy(target, plain, size);
     free(plain);
 
+    if (mprotect(reinterpret_cast<void *>(mapStart), mapSize,
+                 PROT_READ | PROT_EXEC) != 0) {
+        return false;
+    }
+
     // ARM has separate data/instruction caches. Explicitly invalidate the instruction
     // cache after rewriting executable bytes, before the section can be executed.
     __builtin___clear_cache(reinterpret_cast<char *>(target),
                             reinterpret_cast<char *>(target + size));
-
-    if (parallax_mprotect(target, target + size, PROT_READ | PROT_EXEC) != 0) {
-        return false;
-    }
 #endif
     return true;
 }
