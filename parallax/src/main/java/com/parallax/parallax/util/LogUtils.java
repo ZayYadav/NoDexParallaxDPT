@@ -33,25 +33,32 @@ public class LogUtils {
         openNoisyLog = open;
     }
 
+    /** With no arguments the message is literal: a stray '%' must not crash protection. */
+    private static String render(String message, Object... args) {
+        if (message == null) return "null";
+        if (args == null || args.length == 0) return message;
+        return String.format(Locale.US, message, args);
+    }
+
     public static void info(String fmt, Object... args) {
-        println(LogType.INFO, TAG, String.format(Locale.US, fmt, args));
+        println(LogType.INFO, TAG, render(fmt, args));
     }
 
     public static void debug(String fmt, Object... args) {
-        println(LogType.DEBUG, TAG, String.format(Locale.US, fmt, args));
+        println(LogType.DEBUG, TAG, render(fmt, args));
     }
 
     public static void warn(String fmt, Object... args) {
-        println(LogType.WARN, TAG, String.format(Locale.US, fmt, args));
+        println(LogType.WARN, TAG, render(fmt, args));
     }
 
     public static void error(String fmt, Object... args) {
-        println(LogType.ERROR, TAG, String.format(Locale.US, fmt, args));
+        println(LogType.ERROR, TAG, render(fmt, args));
     }
 
     public static void noisy(String fmt, Object... args) {
         if (openNoisyLog) {
-            println(LogType.INFO, TAG, String.format(Locale.US, fmt, args));
+            println(LogType.INFO, TAG, render(fmt, args));
         }
     }
 

@@ -270,7 +270,8 @@ public final class HighValueVmCoordinator {
         }
         File output = new File(executable, "vm-coverage.json");
         coverage.write(output);
-        LogUtils.info(coverage.toText());
+        // toText() contains a literal '%%'; pass it as an argument, never as a format string.
+        LogUtils.info("%s", coverage.toText());
         LogUtils.info("VM coverage report: %s", output.getAbsolutePath());
     }
 

@@ -1174,7 +1174,7 @@ public abstract class AndroidPackage {
         File shellFiles = new File(FileUtils.getExecutablePath() + File.separator + path);
         if(!shellFiles.exists()) {
             String msg = "Cannot find directory: shell-files!" + shellFiles;
-            LogUtils.error(msg);
+            LogUtils.error("%s", msg);
             throw new FileNotFoundException(msg);
         }
 
