@@ -108,6 +108,10 @@ public class NativeHardeningSourceTest {
         assertTrue(util.contains("available - read"));
         assertTrue(util.contains("malformed 6th continuation"));
         assertTrue(hook.contains("DexFileUtils::getFieldsSize(class_data + read, static_fields_size, available - read)"));
+        String header = read("shell/src/main/cpp/dex/dex_file.h");
+        assertTrue(header.contains("readFields(uint8_t *data, parallax::dex::ClassDataField *fields, uint64_t count)"));
+        assertTrue(header.contains("getFieldsSize(uint8_t *data, uint64_t count)"));
+        assertTrue(header.contains("readMethods(uint8_t *data, parallax::dex::ClassDataMethod *method, uint64_t count)"));
     }
 
     @Test
