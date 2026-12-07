@@ -27,6 +27,16 @@ using namespace parallax;
 
 PARALLAX_DATA_SECTION uint8_t DATA_R_FLAG[] = "r";
 
+/** Only 32-bit size_t needs the +4 wrap guard; discard it on 64-bit to avoid -Werror. */
+static bool zipLengthFitsSizeT(uint32_t length) {
+    if constexpr (sizeof(size_t) < sizeof(uint64_t)) {
+        return length <= SIZE_MAX - 4;
+    } else {
+        (void) length;
+        return true;
+    }
+}
+
 std::string find_so_path(const char *so_name) {
     const int MAX_READ_LINE = 10 * 1024;
     char maps_path[128] = {0};
@@ -337,7 +347,7 @@ writeDexAchieve(const char *dexAchievePath, void *package_addr, size_t package_s
             uint32_t zipDataLen = readZipLength((uint8_t *) entry_data, entry_size);
             DLOGD("Extracted zip data length: %u", (unsigned int) zipDataLen);
 
-            if (zipDataLen > 0 && zipDataLen <= SIZE_MAX - 4
+            if (zipDataLen > 0 && zipLengthFitsSizeT(zipDataLen)
                     && entry_size > static_cast<size_t>(zipDataLen) + 4) {
                 uint8_t *zipDataStart = (uint8_t *) entry_data + (entry_size - zipDataLen - 4);
                 fwrite(zipDataStart, 1, zipDataLen, fp);
@@ -436,7 +446,7 @@ readDexZipFromPackage(void *package_addr, size_t package_size) {
     uint32_t zipDataLen = readZipLength(entry_data, entry_size);
     DLOGD("Extracted zip data length: %u", (unsigned int) zipDataLen);
 
-    if (zipDataLen == 0 || zipDataLen > SIZE_MAX - 4
+    if (zipDataLen == 0 || !zipLengthFitsSizeT(zipDataLen)
             || entry_size <= static_cast<size_t>(zipDataLen) + 4) {
         DLOGE("Invalid zip data length: %u. dex_files_size: %lu",
               (unsigned int) zipDataLen, (unsigned long) entry_size);

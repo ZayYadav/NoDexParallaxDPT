@@ -113,7 +113,7 @@ static bool parsePayload(const std::vector<uint8_t> &raw) {
     uint32_t count = be32(raw.data() + cursor); cursor += 4;
     if (count == 0 || count > kMaxPrograms) return false;
 
-    std::unordered_map<uint32_t, VmProgram> parsed;
+    std::unordered_map<uint32_t, std::shared_ptr<VmProgram>> parsed;
     parsed.reserve(count);
     for (uint32_t n = 0; n < count; ++n) {
         if (!hasBytes(cursor, 12, raw.size())) return false;

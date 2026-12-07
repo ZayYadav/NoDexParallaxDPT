@@ -23,6 +23,16 @@ constexpr jint SECURITY_ROOT = 1;
 constexpr jint SECURITY_DEBUGGABLE = 1 << 1;
 constexpr jint SECURITY_TRACER = 1 << 2;
 constexpr jint SECURITY_HOOK_FRAMEWORK = 1 << 3;
+
+/** Only 32-bit size_t needs the +4 wrap guard; avoid a tautological -Werror on 64-bit. */
+static bool zipLengthFitsSizeT(uint32_t length) {
+    if constexpr (sizeof(size_t) < sizeof(uint64_t)) {
+        return length <= SIZE_MAX - 4;
+    } else {
+        (void) length;
+        return true;
+    }
+}
 constexpr jint SECURITY_PAYLOAD_TAMPER = 1 << 4;
 std::atomic<bool> g_risk_thread_started{false};
 std::atomic<jint> g_reported_security_state{0};
@@ -345,7 +355,7 @@ static bool verifyProtectedDexPayload(JNIEnv *env) {
         }
 
         uint32_t zipLength = readBigEndianU32(entryData + entrySize - 4);
-        if (zipLength == 0 || zipLength > SIZE_MAX - 4
+        if (zipLength == 0 || !zipLengthFitsSizeT(zipLength)
                 || entrySize <= static_cast<size_t>(zipLength) + 4) {
             break;
         }
@@ -618,9 +628,20 @@ PARALLAX_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const cha
                 if (ref != nullptr) env->DeleteLocalRef(ref);
             }
         }
-        template <typename T> T keep(T value) {
-            if (value != nullptr) refs.push_back(reinterpret_cast<jobject>(value));
+        // Member templates are illegal in a local class; plain overloads cover every
+        // JNI reference type used by this function.
+        jobject keep(jobject value) {
+            if (value != nullptr) refs.push_back(value);
             return value;
+        }
+        jstring keep(jstring value) {
+            return static_cast<jstring>(keep(static_cast<jobject>(value)));
+        }
+        jobjectArray keep(jobjectArray value) {
+            return static_cast<jobjectArray>(keep(static_cast<jobject>(value)));
+        }
+        jbyteArray keep(jbyteArray value) {
+            return static_cast<jbyteArray>(keep(static_cast<jobject>(value)));
         }
     } refs(env);
 
