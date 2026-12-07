@@ -83,6 +83,8 @@ add_definitions(-DDECRYPT_BITCODE)
 if(${CMAKE_BUILD_TYPE} STREQUAL "Debug")
     add_definitions(-DDEBUG)
     message(WARNING "!!!WARNNING:opened log!!!")
+    # Debug builds keep logging but still get memory-safety linker hardening.
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/parallax.exports.map")
 else()
     set(OPTIMIZATION_LEVEL "-Oz")
     set(PARALLAX_RELEASE_COMMON "-fvisibility=hidden -ffunction-sections -fdata-sections -fstack-protector-strong -fno-common -ftrivial-auto-var-init=zero -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -DNDEBUG -ffile-prefix-map=${CMAKE_SOURCE_DIR}=. ${OPTIMIZATION_LEVEL}")
@@ -129,6 +131,59 @@ target_compile_options(${SO_NAME} PRIVATE
         -Wformat
         -Wformat-security
 )
+# ARM64 branch protection (PAC + BTI). Guarded by a compiler feature check so
+# unsupported NDK/clang versions silently keep the previous ABI.
+option(PARALLAX_ENABLE_BRANCH_PROTECTION "Enable ARM64 PAC/BTI when the toolchain supports it" ON)
+if(PARALLAX_ENABLE_BRANCH_PROTECTION AND ANDROID_ABI STREQUAL "arm64-v8a")
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag("-mbranch-protection=standard" PARALLAX_HAS_BRANCH_PROTECTION)
+    if(PARALLAX_HAS_BRANCH_PROTECTION)
+        target_compile_options(${SO_NAME} PRIVATE -mbranch-protection=standard)
+        message("arm64 branch protection: standard (PAC/BTI)")
+    endif()
+endif()
+
+# LTO is opt-in: it improves inlining across VM/dex TUs and is required for CFI,
+# but changes build time and symbol layout. Verify on a device before shipping.
+option(PARALLAX_ENABLE_LTO "Enable ThinLTO (release builds)" OFF)
+if(PARALLAX_ENABLE_LTO AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_compile_options(${SO_NAME} PRIVATE -flto=thin)
+    target_link_options(${SO_NAME} PRIVATE -flto=thin)
+    message("ThinLTO enabled")
+endif()
+
+# HWASan needs a HWASan-compatible Android build and is test-only, never release.
+option(PARALLAX_ENABLE_HWASAN "Build with HWASan (test builds only)" OFF)
+if(PARALLAX_ENABLE_HWASAN)
+    target_compile_options(${SO_NAME} PRIVATE -fsanitize=hwaddress -fno-omit-frame-pointer)
+    target_link_options(${SO_NAME} PRIVATE -fsanitize=hwaddress)
+    message(WARNING "HWASan enabled: this artifact must not be shipped")
+endif()
+
+# MTE is a device/allocator property on supported Android versions. The runtime uses
+# ordinary mmap/ART pointers and performs no manual tag manipulation, so it remains
+# compatible with MTE-enabled devices; no pointer-tagging claim is made here.
+
+# Sanitizer build is for local test builds only, never for release artifacts:
+# Dobby hooks and the constructor-time bitcode decryption confuse ASan/UBSan.
+option(PARALLAX_ENABLE_SANITIZERS "Build with ASan+UBSan (test builds only)" OFF)
+if(PARALLAX_ENABLE_SANITIZERS)
+    target_compile_options(${SO_NAME} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(${SO_NAME} PRIVATE -fsanitize=address,undefined)
+    message(WARNING "Sanitizers enabled: this artifact must not be shipped")
+endif()
+
+# CFI is opt-in and incomplete while hook trampolines are present: cfi-icall is
+# deliberately excluded because Dobby/bytehook redirect call targets at runtime.
+option(PARALLAX_ENABLE_CFI "Experimental CFI (non-icall) with LTO" OFF)
+if(PARALLAX_ENABLE_CFI)
+    target_compile_options(${SO_NAME} PRIVATE
+            -flto -fsanitize=cfi-derived-cast,cfi-unrelated-cast,cfi-nvcall,cfi-vcall)
+    target_link_options(${SO_NAME} PRIVATE
+            -flto -fsanitize=cfi-derived-cast,cfi-unrelated-cast,cfi-nvcall,cfi-vcall)
+    message(WARNING "Experimental CFI enabled; validate before release")
+endif()
+
 target_link_options(${SO_NAME} PRIVATE
         "-Wl,-z,max-page-size=16384"
         "-Wl,--script=${CMAKE_CURRENT_SOURCE_DIR}/parallax_sections.ld")

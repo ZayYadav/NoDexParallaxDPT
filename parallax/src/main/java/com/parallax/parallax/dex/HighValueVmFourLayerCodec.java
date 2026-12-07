@@ -3,6 +3,7 @@ package com.parallax.parallax.dex;
 import com.parallax.parallax.Parallax;
 import com.parallax.parallax.util.CryptoUtils;
 import com.parallax.parallax.util.LogUtils;
+import com.parallax.parallax.vm.VmIr;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -81,6 +82,8 @@ final class HighValueVmFourLayerCodec {
             out.write(RAW_MAGIC);
             out.writeInt(programs.size());
             for (HighValueVmTransformer.Program program : programs) {
+                // No invalid IR may reach the sealed native payload.
+                VmIr.Validator.validate(program.toIr("vm4#" + program.id));
                 Layer4Program p = lower(program);
                 out.writeInt(p.id);
                 out.writeShort(p.registerCount);

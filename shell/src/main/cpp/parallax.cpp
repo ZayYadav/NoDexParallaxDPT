@@ -37,6 +37,7 @@ static JNINativeMethod gMethods[] = {
         {"ra", "(Ljava/lang/String;)Ljava/lang/Object;",                               (void *) replaceApplication},
         {"clinit", "()V",                               (void *) clinit},
         {"securityStatus", "(Landroid/content/Context;)I",                (void *) securityStatus},
+        {"runtimeSecurityState", "()I",                                   (void *) runtimeSecurityState},
         {"scheduleExit", "(I)V",                                         (void *) scheduleExit}
 };
 
@@ -334,7 +335,11 @@ PARALLAX_ENCRYPT jobject getApplicationInstance(JNIEnv *env, jstring application
 
         size_t len = strnlen(applicationClassNameChs,128) + 1;
         char *appNameChs = static_cast<char *>(calloc(len, 1));
-        parseClassName(applicationClassNameChs, appNameChs);
+        if (appNameChs == nullptr) {
+            env->ReleaseStringUTFChars(applicationClassName, applicationClassNameChs);
+            return nullptr;
+        }
+        parseClassName(applicationClassNameChs, appNameChs, len);
 
         DLOGD("getApplicationInstance %s -> %s",applicationClassNameChs,appNameChs);
 
@@ -435,7 +440,7 @@ PARALLAX_ENCRYPT jobject replaceApplicationOnLoadedApk(JNIEnv *env, jclass __unu
     const char *applicationNameChs = env->GetStringUTFChars(realApplicationClassName, nullptr);
     DLOGD("applicationName = %s", applicationNameChs);
     char realApplicationNameChs[128] = {0};
-    parseClassName(applicationNameChs, realApplicationNameChs);
+    parseClassName(applicationNameChs, realApplicationNameChs, sizeof(realApplicationNameChs));
     env->ReleaseStringUTFChars(realApplicationClassName, applicationNameChs);
 
     jstring realApplicationName = env->NewStringUTF(realApplicationNameChs);
@@ -460,6 +465,7 @@ PARALLAX_ENCRYPT static bool registerNativeMethods(JNIEnv *env) {
     jclass JniBridgeClass = env->FindClass(g_shell_config.jni_class_name.c_str());
     if(JniBridgeClass == nullptr) {
         DLOGF("cannot find class: %s!", g_shell_config.jni_class_name.c_str());
+        return JNI_FALSE;
     }
     if (env->RegisterNatives(JniBridgeClass, gMethods, sizeof(gMethods) / sizeof(gMethods[0])) ==
         0) {
@@ -535,6 +541,97 @@ PARALLAX_ENCRYPT void readCodeItem(uint8_t *data,size_t data_len) {
     }
 }
 
+/**
+ * Decrypt the protection config envelope. PAR2 (AES-256-GCM + HKDF-SHA256) is the
+ * default; PAR1 (AES-256-CBC + HMAC) is accepted only for legacy artifacts. Both
+ * reject malformed or unauthenticated input before any plaintext is produced.
+ */
+static std::vector<uint8_t> decrypt_config_entry(const uint8_t *entry_data,
+                                                  size_t entry_size,
+                                                  const std::string &key_material) {
+    constexpr size_t HEADER = 4;
+    constexpr size_t GCM_NONCE = 12;
+    constexpr size_t GCM_TAG = 16;
+    constexpr size_t V1_TAG = 32;
+    constexpr char V2_KEY_LABEL[] = "Parallax/config/v2/encryption";
+    constexpr char V2_AAD_LABEL[] = "Parallax/config/v2/aad";
+
+    const uint8_t magic_v2[HEADER] = {'P', 'A', 'R', '2'};
+    const uint8_t magic_v1[HEADER] = {'P', 'A', 'R', '1'};
+
+    std::vector<uint8_t> aes_key = hmac_sha256(PARALLAX_UNKNOWN_DATA,
+                                                16,
+                                                reinterpret_cast<const uint8_t *>(key_material.data()),
+                                                key_material.size());
+    if (aes_key.size() != 32) {
+        DLOGE("derive config key failed");
+        return {};
+    }
+
+    if (entry_size > HEADER && constant_time_equal(entry_data, magic_v2, HEADER)) {
+        if (entry_size <= HEADER + GCM_NONCE + GCM_TAG) {
+            secure_zero(aes_key.data(), aes_key.size());
+            return {};
+        }
+        const uint8_t *nonce = entry_data + HEADER;
+        const uint8_t *sealed = entry_data + HEADER + GCM_NONCE;
+        const size_t sealed_len = entry_size - HEADER - GCM_NONCE;
+
+        std::vector<uint8_t> key = hkdf_sha256(aes_key.data(), aes_key.size(),
+                                               nullptr, 0,
+                                               reinterpret_cast<const uint8_t *>(V2_KEY_LABEL),
+                                               sizeof(V2_KEY_LABEL) - 1, 32);
+        std::vector<uint8_t> aad;
+        aad.reserve(HEADER + GCM_NONCE + sizeof(V2_AAD_LABEL) - 1);
+        aad.insert(aad.end(), magic_v2, magic_v2 + HEADER);
+        aad.insert(aad.end(), nonce, nonce + GCM_NONCE);
+        aad.insert(aad.end(), V2_AAD_LABEL, V2_AAD_LABEL + sizeof(V2_AAD_LABEL) - 1);
+
+        std::vector<uint8_t> plaintext;
+        if (key.size() == 32) {
+            plaintext = aes_gcm_decrypt(key.data(), 256, nonce, GCM_NONCE,
+                                        aad.data(), aad.size(), sealed, sealed_len);
+        }
+        secure_zero(key.data(), key.size());
+        secure_zero(aes_key.data(), aes_key.size());
+        return plaintext;
+    }
+
+    if (entry_size > HEADER && constant_time_equal(entry_data, magic_v1, HEADER)) {
+        constexpr char V1_ENC_LABEL[] = "Parallax/config/encryption/v1";
+        constexpr char V1_MAC_LABEL[] = "Parallax/config/authentication/v1";
+        if (entry_size <= HEADER + V1_TAG) {
+            secure_zero(aes_key.data(), aes_key.size());
+            return {};
+        }
+        std::vector<uint8_t> enc_key = hmac_sha256(aes_key.data(), aes_key.size(),
+                reinterpret_cast<const uint8_t *>(V1_ENC_LABEL), sizeof(V1_ENC_LABEL) - 1);
+        std::vector<uint8_t> mac_key = hmac_sha256(aes_key.data(), aes_key.size(),
+                reinterpret_cast<const uint8_t *>(V1_MAC_LABEL), sizeof(V1_MAC_LABEL) - 1);
+        const size_t authenticated_size = entry_size - V1_TAG;
+        std::vector<uint8_t> expected_tag = hmac_sha256(mac_key.data(), mac_key.size(),
+                                                        entry_data, authenticated_size);
+        std::vector<uint8_t> plaintext;
+        if (expected_tag.size() == V1_TAG &&
+            constant_time_equal(expected_tag.data(), entry_data + authenticated_size, V1_TAG)) {
+            uint8_t iv[16] = {0};
+            memcpy(iv, PARALLAX_UNKNOWN_DATA, 16);
+            iv[3] = 0x2f;
+            iv[9] = 0x76;
+            plaintext = aes_cbc_decrypt(enc_key.data(), 256, iv,
+                                        entry_data + HEADER, authenticated_size - HEADER);
+            secure_zero(iv, sizeof(iv));
+        }
+        secure_zero(enc_key.data(), enc_key.size());
+        secure_zero(mac_key.data(), mac_key.size());
+        secure_zero(aes_key.data(), aes_key.size());
+        return plaintext;
+    }
+
+    secure_zero(aes_key.data(), aes_key.size());
+    return {};
+}
+
 PARALLAX_ENCRYPT void read_shell_config(JNIEnv *env) {
     void *package_addr = nullptr;
     size_t package_size = 0;
@@ -584,60 +681,18 @@ PARALLAX_ENCRYPT void read_shell_config(JNIEnv *env) {
             const char *buildKey = AY_OBFUSCATE(PARALLAX_BUILD_KEY);
             const char *keySep = AY_OBFUSCATE("_");
             std::string key_material = packageName + keySep + buildKey;
-            DLOGD("key material for config key: %s", key_material.c_str());
+            // Never log key material: it contains the build-bound secret.
 
-            auto aes_key = hmac_sha256(PARALLAX_UNKNOWN_DATA,
-                                       16,
-                                       reinterpret_cast<const uint8_t *>(key_material.data()),
-                                       key_material.size());
-            if (aes_key.size() != 32) {
-                DLOGE("derive config aes key failed");
-                unload_package(package_addr, package_size);
-                return;
-            }
-
-            constexpr size_t CONFIG_HEADER_SIZE = 4;
-            constexpr size_t CONFIG_TAG_SIZE = 32;
-            const uint8_t config_magic[CONFIG_HEADER_SIZE] = {'P', 'A', 'R', '1'};
-            if (entry_size <= CONFIG_HEADER_SIZE + CONFIG_TAG_SIZE ||
-                !constant_time_equal(entry_data, config_magic, CONFIG_HEADER_SIZE)) {
-                DLOGE("invalid Parallax config envelope");
-                unload_package(package_addr, package_size);
-                return;
-            }
-
-            auto encryption_key = hmac_sha256(aes_key.data(), aes_key.size(),
-                reinterpret_cast<const uint8_t *>("Parallax/config/encryption/v1"), 29);
-            auto authentication_key = hmac_sha256(aes_key.data(), aes_key.size(),
-                reinterpret_cast<const uint8_t *>("Parallax/config/authentication/v1"), 33);
-            const size_t authenticated_size = entry_size - CONFIG_TAG_SIZE;
-            auto expected_tag = hmac_sha256(authentication_key.data(), authentication_key.size(),
-                                            entry_data, authenticated_size);
-            if (expected_tag.size() != CONFIG_TAG_SIZE ||
-                !constant_time_equal(expected_tag.data(), entry_data + authenticated_size, CONFIG_TAG_SIZE)) {
-                DLOGE("Parallax config checksum verification failed");
-                unload_package(package_addr, package_size);
-                return;
-            }
-
-            std::vector<uint8_t> indata(entry_data + CONFIG_HEADER_SIZE,
-                                        entry_data + authenticated_size);
-
-            uint8_t iv[16] = {0};
-            memcpy(iv, PARALLAX_UNKNOWN_DATA, 16);
-            iv[3] = 0x2f;
-            iv[9] = 0x76;
-            auto decrypted_data = aes_cbc_decrypt(encryption_key.data(), 256, iv,
-                                                  indata.data(), indata.size());
+            auto decrypted_data = decrypt_config_entry(entry_data, entry_size, key_material);
+            secure_zero(key_material.data(), key_material.size());
             if (decrypted_data.empty()) {
-                DLOGE("decrypt shell config failed");
+                DLOGE("invalid or unauthenticated Parallax config envelope");
                 unload_package(package_addr, package_size);
                 return;
             }
 
             try {
                 std::string jsonStr = std::string(decrypted_data.begin(), decrypted_data.end());
-                DLOGD("raw config: '%s'", jsonStr.c_str());
 
                 nlohmann::json shell_config = nlohmann::json::parse(jsonStr);
                 const char *keyAppName = AY_OBFUSCATE("app_name");
@@ -647,6 +702,16 @@ PARALLAX_ENCRYPT void read_shell_config(JNIEnv *env) {
                 const char *keyDexSign = AY_OBFUSCATE("dex_sign");
                 const char *keyInsnsXorKey = AY_OBFUSCATE("insns_xor_key");
                 const char *keyRiskCheckFlags = AY_OBFUSCATE("risk_check_flags");
+                const char *keyAuthorizedSign = AY_OBFUSCATE("authorized_sign_sha256");
+                g_shell_config.authorized_sign_sha256.clear();
+                if (shell_config.contains(keyAuthorizedSign) &&
+                    shell_config.at(keyAuthorizedSign).is_array()) {
+                    for (const auto &value : shell_config.at(keyAuthorizedSign)) {
+                        if (value.is_string() && value.get<std::string>().size() == 64) {
+                            g_shell_config.authorized_sign_sha256.push_back(value.get<std::string>());
+                        }
+                    }
+                }
                 g_shell_config.application_name = shell_config.value(keyAppName, "");
                 g_shell_config.application_component_factory = shell_config.value(keyAcfName, "");
                 g_shell_config.jni_class_name = shell_config.value(keyJniClsName, "");
@@ -676,7 +741,8 @@ void veritySignature(JNIEnv *env) {
     if (!g_shell_config.app_sign_sha256.empty()) {
         jobject application = android_app_ActivityThread::currentApplication(env);
 
-        verifyAppSignature(env, application, g_shell_config.app_sign_sha256.c_str());
+        verifyAppSignature(env, application, g_shell_config.app_sign_sha256.c_str(),
+                           g_shell_config.authorized_sign_sha256);
     }
 }
 

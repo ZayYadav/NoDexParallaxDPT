@@ -1,0 +1,24 @@
+// Minimal root build for the SDK-free CLI test harness. Supplies only the ext values
+// and buildscript classes that parallax/build.gradle reads. No Android plugin, no
+// signing, no native build, and no access to production keystore material.
+buildscript {
+    repositories {
+        mavenCentral()
+        google()
+    }
+    dependencies {
+        // parallax/build.gradle imports this class at configuration time.
+        classpath 'commons-io:commons-io:2.15.1'
+    }
+}
+
+plugins {
+    id 'base'
+}
+
+ext {
+    appVersionName = '2.18.0'
+    parallaxJavaVersion = JavaVersion.VERSION_11
+    shellJavaVersion = JavaVersion.VERSION_1_8
+    parallaxBuildKey = 'cli-test-build-key'
+}

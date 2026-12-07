@@ -4,6 +4,9 @@
 
 #include <libgen.h>
 #include <ctime>
+#include <climits>
+#include <cstdint>
+#include <new>
 #include <elf.h>
 #include <pthread.h>
 #include <errno.h>
@@ -31,9 +34,9 @@ std::string find_so_path(const char *so_name) {
     FILE *fp = fopen(maps_path, "r");
 
 #ifdef __LP64__
-    const char* maps_line_fmt = AY_OBFUSCATE("%*llx-%*llx %*s %*llx %*s %*s %s");
+    const char* maps_line_fmt = AY_OBFUSCATE("%*llx-%*llx %*s %*llx %*s %*s %127s");
 #else
-    const char *maps_line_fmt = AY_OBFUSCATE("%*x-%*x %*s %*x %*s %*s %s");
+    const char *maps_line_fmt = AY_OBFUSCATE("%*x-%*x %*s %*x %*s %*s %127s");
 #endif
 
     std::string so_path_result = {};
@@ -190,14 +193,15 @@ int parse_dex_number(std::string &location) {
     return num;
 }
 
-void parseClassName(const char *src, char *dest) {
-    for (int i = 0; *(src + i) != '\0'; i++) {
-        if (*(src + i) == '.') {
-            dest[i] = '/';
-        } else {
-            *(dest + i) = *(src + i);
-        }
+void parseClassName(const char *src, char *dest, size_t dest_len) {
+    if (src == nullptr || dest == nullptr || dest_len == 0) {
+        return;
     }
+    size_t i = 0;
+    for (; src[i] != '\0' && i + 1 < dest_len; ++i) {
+        dest[i] = (src[i] == '.') ? '/' : src[i];
+    }
+    dest[i] = '\0';
 }
 
 void getClassName(JNIEnv *env, jobject obj, char *destClassName, size_t max_len) {
@@ -333,7 +337,8 @@ writeDexAchieve(const char *dexAchievePath, void *package_addr, size_t package_s
             uint32_t zipDataLen = readZipLength((uint8_t *) entry_data, entry_size);
             DLOGD("Extracted zip data length: %u", (unsigned int) zipDataLen);
 
-            if (zipDataLen > 0 && entry_size > zipDataLen + 4) {
+            if (zipDataLen > 0 && zipDataLen <= SIZE_MAX - 4
+                    && entry_size > static_cast<size_t>(zipDataLen) + 4) {
                 uint8_t *zipDataStart = (uint8_t *) entry_data + (entry_size - zipDataLen - 4);
                 fwrite(zipDataStart, 1, zipDataLen, fp);
                 DLOGD("Zip file extracted and written successfully.");
@@ -431,7 +436,8 @@ readDexZipFromPackage(void *package_addr, size_t package_size) {
     uint32_t zipDataLen = readZipLength(entry_data, entry_size);
     DLOGD("Extracted zip data length: %u", (unsigned int) zipDataLen);
 
-    if (zipDataLen == 0 || entry_size <= zipDataLen + 4) {
+    if (zipDataLen == 0 || zipDataLen > SIZE_MAX - 4
+            || entry_size <= static_cast<size_t>(zipDataLen) + 4) {
         DLOGE("Invalid zip data length: %u. dex_files_size: %lu",
               (unsigned int) zipDataLen, (unsigned long) entry_size);
         delete[] entry_data;
@@ -637,7 +643,10 @@ read_zip_file_entry(void *zip_addr, off_t zip_size, const char *entry_name) {
                     DLOGD("found entry name = %s, file size = " FMT_INT64_T,
                           file_info->filename,
                           file_info->uncompressed_size);
-                    if (file_info->uncompressed_size == 0) {
+                    if (file_info->uncompressed_size <= 0
+                            || file_info->uncompressed_size > INT32_MAX) {
+                        DLOGE("invalid zip entry size: " FMT_INT64_T,
+                              file_info->uncompressed_size);
                         break;
                     }
 
@@ -649,15 +658,23 @@ read_zip_file_entry(void *zip_addr, off_t zip_size, const char *entry_name) {
                     DLOGD("compress method is: %d",
                           file_info->compression_method);
 
-                    uint8_t *entry_data = new uint8_t[file_info->uncompressed_size + 1]();
+                    const size_t expected_size = static_cast<size_t>(file_info->uncompressed_size);
+                    uint8_t *entry_data = new (std::nothrow) uint8_t[expected_size + 1]();
+                    if (entry_data == nullptr) {
+                        break;
+                    }
                     DLOGD("start read: %s", file_info->filename);
 
-                    __unused size_t bytes_read = mz_zip_entry_read(zip_handle, entry_data,
-                                                                   file_info->uncompressed_size);
+                    const int32_t read_result = mz_zip_entry_read(zip_handle, entry_data,
+                                                                  static_cast<int32_t>(expected_size));
+                    if (read_result < 0 || static_cast<size_t>(read_result) != expected_size) {
+                        DLOGE("short zip entry read: %d of %zu", read_result, expected_size);
+                        delete[] entry_data;
+                        break;
+                    }
 
-                    DLOGD("read entry finish: %s, read size: %zu", entry_name, bytes_read);
                     result_data = entry_data;
-                    result_size = file_info->uncompressed_size;
+                    result_size = expected_size;
                     break;
                 } // strncmp
             } else {
@@ -680,115 +697,154 @@ read_zip_file_entry(void *zip_addr, off_t zip_size, const char *entry_name) {
     return std::nullopt;
 }
 
+namespace {
+struct ElfView {
+    uint8_t *data = nullptr;
+    size_t size = 0;
+    Elf_Ehdr *ehdr = nullptr;
+    Elf_Shdr *shdr = nullptr;
+
+    ~ElfView() {
+        delete[] data;
+    }
+};
+
+/** Validate ELF header + section-table bounds before any section is dereferenced. */
+bool load_validated_elf(const char *path, ElfView &view) {
+    FILE *fp = fopen(path, (char *) DATA_R_FLAG);
+    if (fp == nullptr) {
+        return false;
+    }
+    if (fseek(fp, 0L, SEEK_END) != 0) {
+        fclose(fp);
+        return false;
+    }
+    long file_size = ftell(fp);
+    if (file_size <= static_cast<long>(sizeof(Elf_Ehdr)) || fseek(fp, 0L, SEEK_SET) != 0) {
+        fclose(fp);
+        return false;
+    }
+    const size_t size = static_cast<size_t>(file_size);
+    uint8_t *data = new (std::nothrow) uint8_t[size];
+    if (data == nullptr || fread(data, 1, size, fp) != size) {
+        delete[] data;
+        fclose(fp);
+        return false;
+    }
+    fclose(fp);
+
+    if (memcmp(data, ELFMAG, SELFMAG) != 0) {
+        delete[] data;
+        return false;
+    }
+    auto *ehdr = reinterpret_cast<Elf_Ehdr *>(data);
+    if (ehdr->e_shoff == 0 || ehdr->e_shnum == 0 || ehdr->e_shoff > size
+            || ehdr->e_shnum > (size - ehdr->e_shoff) / sizeof(Elf_Shdr)
+            || ehdr->e_shstrndx >= ehdr->e_shnum) {
+        delete[] data;
+        return false;
+    }
+    view.data = data;
+    view.size = size;
+    view.ehdr = ehdr;
+    view.shdr = reinterpret_cast<Elf_Shdr *>(data + ehdr->e_shoff);
+    return true;
+}
+} // namespace
+
 void get_elf_section(Elf_Shdr *target, const char *elf_path, const char *sh_name) {
-    if (elf_path == NULL) {
+    if (elf_path == nullptr || target == nullptr || sh_name == nullptr) {
+        return;
+    }
+    ElfView view;
+    if (!load_validated_elf(elf_path, view)) {
+        DLOGW("cannot read a valid ELF file: %s", elf_path);
         return;
     }
 
-    FILE *elf_fp = fopen(elf_path, (char *) DATA_R_FLAG);
-    if (!elf_fp) {
-        DLOGW("cannot open elf file: %s", elf_path);
+    const Elf_Shdr &shstr = view.shdr[view.ehdr->e_shstrndx];
+    if (shstr.sh_offset > view.size || shstr.sh_size > view.size - shstr.sh_offset) {
+        DLOGE("invalid ELF section-name table in %s", elf_path);
         return;
     }
-
-    fseek(elf_fp, 0L, SEEK_END);
-    size_t lib_size = ftell(elf_fp);
-    fseek(elf_fp, 0L, SEEK_SET);
-
-    uint8_t *data = (uint8_t *) calloc(lib_size, 1);
-    fread(data, 1, lib_size, elf_fp);
-
-    uint8_t *elf_bytes_data = data;
-
-    Elf_Ehdr *ehdr = (Elf_Ehdr *) elf_bytes_data;
-    Elf_Shdr *shdr = (Elf_Shdr *) (((uint8_t *) elf_bytes_data) + ehdr->e_shoff);
-    Elf_Half shstrndx = ehdr->e_shstrndx;
-
-    //seek to .shstr
-    Elf_Shdr *shstr_shdr = (Elf_Shdr *) ((uint8_t *) shdr + sizeof(Elf_Shdr) * shstrndx);
-
-    uint8_t *shstr_addr = elf_bytes_data + shstr_shdr->sh_offset;
+    const char *shstr_addr = reinterpret_cast<const char *>(view.data + shstr.sh_offset);
+    const size_t shstr_size = shstr.sh_size;
 
     bool found = false;
-    for (int i = 0; i < ehdr->e_shnum; i++) {
-        const char *section_name = reinterpret_cast<const char *>((char *) shstr_addr +
-                                                                  shdr->sh_name);
+    for (Elf_Half i = 0; i < view.ehdr->e_shnum; i++) {
+        const Elf_Shdr &section = view.shdr[i];
+        if (section.sh_offset > view.size || section.sh_size > view.size - section.sh_offset) {
+            continue;
+        }
+        if (section.sh_name >= shstr_size) {
+            continue;
+        }
+        const char *section_name = shstr_addr + section.sh_name;
+        const size_t max_name = shstr_size - section.sh_name;
+        if (strnlen(section_name, max_name) == max_name) {
+            continue; // unterminated name
+        }
         if (strcmp(section_name, sh_name) == 0) {
-            memcpy(target, shdr, sizeof(Elf_Shdr));
-            DLOGD("find section: %s", sh_name);
+            memcpy(target, &section, sizeof(Elf_Shdr));
             found = true;
             break;
         }
-        shdr++;
     }
-
     if (!found) {
         DLOGE("cannot find section: %s", sh_name);
     }
-    free(data);
-    fclose(elf_fp);
 }
 
 PARALLAX_ENCRYPT void
 find_symbol_in_elf_file(const char *elf_file, char *symbol_name_out, size_t max_out_len,
                         int keyword_count, ...) {
-    FILE *elf_fp = fopen(elf_file, "r");
+    if (elf_file == nullptr || symbol_name_out == nullptr || max_out_len == 0 || keyword_count <= 0) {
+        return;
+    }
+    ElfView view;
+    if (!load_validated_elf(elf_file, view)) {
+        return;
+    }
 
-    char *item_value = nullptr;
-
-    if (elf_fp) {
-        fseek(elf_fp, 0L, SEEK_END);
-        size_t lib_size = ftell(elf_fp);
-        fseek(elf_fp, 0L, SEEK_SET);
-
-        uint8_t *lib_buffer = (uint8_t *) calloc(lib_size, 1);
-        fread(lib_buffer, 1, lib_size, elf_fp);
-
-        uint8_t *elf_bytes_data = lib_buffer;
-        Elf_Ehdr *ehdr = (Elf_Ehdr *) elf_bytes_data;
-
-        Elf_Shdr *shdr = (Elf_Shdr *) (((uint8_t *) elf_bytes_data) + ehdr->e_shoff);
-
-        va_list kw_list;
-
-        for (int i = 0; i < ehdr->e_shnum; i++) {
-            if (shdr->sh_type == SHT_STRTAB) {
-                const char *str_base = (char *) ((uint8_t *) elf_bytes_data + shdr->sh_offset);
-                char *ptr = (char *) str_base;
-
-                for (; ptr < (str_base + shdr->sh_size);) {
-                    item_value = ptr;
-                    size_t item_len = strlen(item_value);
-                    ptr += (item_len + 1);
-
-                    if (item_len == 0) {
-                        continue;
-                    }
-                    int match_count = 0;
-                    va_start(kw_list, keyword_count);
-                    for (int n = 0; n < keyword_count; n++) {
-                        const char *keyword = va_arg(kw_list, const char*);
-                        if (strstr(item_value, keyword)) {
-                            match_count++;
-                        }
-                    }
-                    va_end(kw_list);
-                    if (match_count == keyword_count) {
-                        snprintf(symbol_name_out, max_out_len, "%s", item_value);
-                        goto tail;
-                    }
-                }
-                break;
+    for (Elf_Half i = 0; i < view.ehdr->e_shnum; i++) {
+        const Elf_Shdr &section = view.shdr[i];
+        if (section.sh_type != SHT_STRTAB || section.sh_offset > view.size
+                || section.sh_size > view.size - section.sh_offset) {
+            continue;
+        }
+        const char *str_base = reinterpret_cast<const char *>(view.data + section.sh_offset);
+        const char *end = str_base + section.sh_size;
+        const char *ptr = str_base;
+        while (ptr < end) {
+            const char *item_value = ptr;
+            // strnlen never walks beyond the string table, even if it is unterminated.
+            const size_t remaining = static_cast<size_t>(end - ptr);
+            const size_t item_len = strnlen(item_value, remaining);
+            ptr += item_len + 1;
+            if (ptr > end) {
+                ptr = end;
+            }
+            if (item_len == 0) {
+                continue;
             }
 
-            shdr++;
-        } //for
-        tail:
-        {
-            PARALLAX_FREE(lib_buffer);
-            fclose(elf_fp);
-        };
-    } // if
+            va_list kw_list;
+            int match_count = 0;
+            va_start(kw_list, keyword_count);
+            for (int n = 0; n < keyword_count; n++) {
+                const char *keyword = va_arg(kw_list, const char *);
+                if (keyword != nullptr && strstr(item_value, keyword) != nullptr) {
+                    match_count++;
+                }
+            }
+            va_end(kw_list);
+            if (match_count == keyword_count) {
+                snprintf(symbol_name_out, max_out_len, "%s", item_value);
+                return;
+            }
+        }
+        break;
+    }
 }
 
 PARALLAX_ENCRYPT int find_in_maps(int count, ...) {
@@ -799,9 +855,9 @@ PARALLAX_ENCRYPT int find_in_maps(int count, ...) {
     int found = 0;
 
 #ifdef __LP64__
-    const char* maps_line_fmt = AY_OBFUSCATE("%*llx-%*llx %*s %*llx %*s %*s %s");
+    const char* maps_line_fmt = AY_OBFUSCATE("%*llx-%*llx %*s %*llx %*s %*s %127s");
 #else
-    const char *maps_line_fmt = AY_OBFUSCATE("%*x-%*x %*s %*x %*s %*s %s");
+    const char *maps_line_fmt = AY_OBFUSCATE("%*x-%*x %*s %*x %*s %*s %127s");
 #endif
 
     if (fp != nullptr) {

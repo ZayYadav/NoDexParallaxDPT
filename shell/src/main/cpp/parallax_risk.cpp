@@ -345,7 +345,8 @@ static bool verifyProtectedDexPayload(JNIEnv *env) {
         }
 
         uint32_t zipLength = readBigEndianU32(entryData + entrySize - 4);
-        if (zipLength == 0 || entrySize <= static_cast<size_t>(zipLength) + 4) {
+        if (zipLength == 0 || zipLength > SIZE_MAX - 4
+                || entrySize <= static_cast<size_t>(zipLength) + 4) {
             break;
         }
 
@@ -569,33 +570,72 @@ PARALLAX_ENCRYPT void detectRisk() {
     }
 }
 
-PARALLAX_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *expectedSha256) {
+PARALLAX_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const char *expectedSha256,
+                                         const std::vector<std::string> &authorized) {
     static std::string actual = {};
-    if (context == nullptr || expectedSha256 == nullptr || strlen(expectedSha256) == 0) {
+    static pthread_mutex_t g_signature_mutex = PTHREAD_MUTEX_INITIALIZER;
+    if (context == nullptr || expectedSha256 == nullptr || strlen(expectedSha256) != 64) {
         DLOGW("signature check not configured, skip");
         return;
     }
 
+    auto accepted = [&expectedSha256, &authorized](const std::string &candidate) -> bool {
+        if (candidate.size() != 64) {
+            return false;
+        }
+        if (constant_time_equal(reinterpret_cast<const uint8_t *>(candidate.data()),
+                                reinterpret_cast<const uint8_t *>(expectedSha256), 64)) {
+            return true;
+        }
+        for (const auto &extra : authorized) {
+            if (extra.size() == 64 &&
+                constant_time_equal(reinterpret_cast<const uint8_t *>(candidate.data()),
+                                    reinterpret_cast<const uint8_t *>(extra.data()), 64)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    pthread_mutex_lock(&g_signature_mutex);
     if(!actual.empty()) {
-        if (parallax_strncasecmp(actual.c_str(), expectedSha256, 64) != 0) {
-            DLOGW("signature cache verification failed, expected: %s actual: %s", expectedSha256, actual.c_str());
+        const bool ok = accepted(actual);
+        pthread_mutex_unlock(&g_signature_mutex);
+        if (!ok) {
+            DLOGW("signature cache verification failed, actual: %s", actual.c_str());
             parallax_crash();
         }
         return;
     }
+    pthread_mutex_unlock(&g_signature_mutex);
 
-    jobject pm = parallax::jni::CallObjectMethod(env, context,
+    struct LocalRefs {
+        JNIEnv *env;
+        std::vector<jobject> refs;
+        explicit LocalRefs(JNIEnv *e) : env(e) {}
+        ~LocalRefs() {
+            for (jobject ref : refs) {
+                if (ref != nullptr) env->DeleteLocalRef(ref);
+            }
+        }
+        template <typename T> T keep(T value) {
+            if (value != nullptr) refs.push_back(reinterpret_cast<jobject>(value));
+            return value;
+        }
+    } refs(env);
+
+    jobject pm = refs.keep(parallax::jni::CallObjectMethod(env, context,
             AY_OBFUSCATE("getPackageManager"),
-            AY_OBFUSCATE("()Landroid/content/pm/PackageManager;"));
+            AY_OBFUSCATE("()Landroid/content/pm/PackageManager;")));
     if (pm == nullptr) {
         DLOGW("getPackageManager failed");
         parallax_crash();
         return;
     }
 
-    jstring packageName = (jstring) parallax::jni::CallObjectMethod(env, context,
+    jstring packageName = refs.keep((jstring) parallax::jni::CallObjectMethod(env, context,
             AY_OBFUSCATE("getPackageName"),
-            AY_OBFUSCATE("()Ljava/lang/String;"));
+            AY_OBFUSCATE("()Ljava/lang/String;")));
     if (packageName == nullptr) {
         DLOGW("getPackageName failed");
         parallax_crash();
@@ -605,10 +645,10 @@ PARALLAX_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const cha
     int api = android_get_device_api_level();
     jint flags = (api >= 28) ? (jint)0x08000000 : (jint)0x40;
 
-    jobject packageInfo = parallax::jni::CallObjectMethod(env, pm,
+    jobject packageInfo = refs.keep(parallax::jni::CallObjectMethod(env, pm,
             AY_OBFUSCATE("getPackageInfo"),
             AY_OBFUSCATE("(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"),
-            packageName, flags);
+            packageName, flags));
     if (packageInfo == nullptr) {
         DLOGW("getPackageInfo failed");
         parallax_crash();
@@ -617,37 +657,37 @@ PARALLAX_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const cha
 
     jbyteArray certBytes = nullptr;
     if (api >= 28) {
-        jobject signingInfo = parallax::jni::GetObjectField(env, packageInfo,
+        jobject signingInfo = refs.keep(parallax::jni::GetObjectField(env, packageInfo,
                 AY_OBFUSCATE("signingInfo"),
-                AY_OBFUSCATE("Landroid/content/pm/SigningInfo;"));
+                AY_OBFUSCATE("Landroid/content/pm/SigningInfo;")));
         if (signingInfo == nullptr) {
             DLOGW("signingInfo is null");
             parallax_crash();
             return;
         }
-        jobjectArray signaturesArr = (jobjectArray) parallax::jni::CallObjectMethod(env, signingInfo,
+        jobjectArray signaturesArr = refs.keep((jobjectArray) parallax::jni::CallObjectMethod(env, signingInfo,
                 AY_OBFUSCATE("getApkContentsSigners"),
-                AY_OBFUSCATE("()[Landroid/content/pm/Signature;"));
+                AY_OBFUSCATE("()[Landroid/content/pm/Signature;")));
         if (signaturesArr == nullptr || env->GetArrayLength(signaturesArr) == 0) {
             DLOGW("getApkContentsSigners returned empty");
             parallax_crash();
             return;
         }
-        jobject signature = env->GetObjectArrayElement(signaturesArr, 0);
-        certBytes = (jbyteArray) parallax::jni::CallObjectMethod(env, signature,
-                AY_OBFUSCATE("toByteArray"), AY_OBFUSCATE("()[B"));
+        jobject signature = refs.keep(env->GetObjectArrayElement(signaturesArr, 0));
+        certBytes = refs.keep((jbyteArray) parallax::jni::CallObjectMethod(env, signature,
+                AY_OBFUSCATE("toByteArray"), AY_OBFUSCATE("()[B")));
     } else {
-        jobjectArray signaturesArr = (jobjectArray) parallax::jni::GetObjectField(env, packageInfo,
+        jobjectArray signaturesArr = refs.keep((jobjectArray) parallax::jni::GetObjectField(env, packageInfo,
                 AY_OBFUSCATE("signatures"),
-                AY_OBFUSCATE("[Landroid/content/pm/Signature;"));
+                AY_OBFUSCATE("[Landroid/content/pm/Signature;")));
         if (signaturesArr == nullptr || env->GetArrayLength(signaturesArr) == 0) {
             DLOGW("signatures field is empty");
             parallax_crash();
             return;
         }
-        jobject signature = env->GetObjectArrayElement(signaturesArr, 0);
-        certBytes = (jbyteArray) parallax::jni::CallObjectMethod(env, signature,
-                AY_OBFUSCATE("toByteArray"), AY_OBFUSCATE("()[B"));
+        jobject signature = refs.keep(env->GetObjectArrayElement(signaturesArr, 0));
+        certBytes = refs.keep((jbyteArray) parallax::jni::CallObjectMethod(env, signature,
+                AY_OBFUSCATE("toByteArray"), AY_OBFUSCATE("()[B")));
     }
 
     if (certBytes == nullptr) {
@@ -658,6 +698,11 @@ PARALLAX_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const cha
 
     jsize certLen = env->GetArrayLength(certBytes);
     jbyte *certData = env->GetByteArrayElements(certBytes, nullptr);
+    if (certData == nullptr || certLen <= 0) {
+        DLOGW("certificate bytes are unreadable");
+        parallax_crash();
+        return;
+    }
 
     uint8_t sha256Output[32];
     mbedtls_sha256(reinterpret_cast<const unsigned char *>(certData),
@@ -670,10 +715,14 @@ PARALLAX_ENCRYPT void verifyAppSignature(JNIEnv *env, jobject context, const cha
         snprintf(sha256Hex + i * 2, 3, "%02x", sha256Output[i]);
     }
 
-    actual.assign(sha256Hex);
+    {
+        pthread_mutex_lock(&g_signature_mutex);
+        actual.assign(sha256Hex);
+        pthread_mutex_unlock(&g_signature_mutex);
+    }
 
-    if (parallax_strncasecmp(sha256Hex, expectedSha256, 64) != 0) {
-        DLOGW("signature verification failed, expected: %s actual: %s", expectedSha256, sha256Hex);
+    if (!accepted(sha256Hex)) {
+        DLOGW("signature verification failed, actual: %s", sha256Hex);
         parallax_crash();
     }
 }

@@ -4,6 +4,8 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
+#include <climits>
 #include <dlfcn.h>
 #include <sys/mman.h>
 
@@ -44,6 +46,10 @@ bool decryptRuntimeBitcode() {
     // only a file offset and is not guaranteed to remain equal after linker/layout changes.
     auto *target = reinterpret_cast<uint8_t *>(info.dli_fbase) + section.sh_addr;
     const size_t size = static_cast<size_t>(section.sh_size);
+    // rc4_crypt takes a signed int length; never silently truncate a large section.
+    if (size == 0 || size > INT32_MAX || section.sh_addr > UINTPTR_MAX - size) {
+        return false;
+    }
 
     // W^X: never request writable + executable memory at the same time. Modern Android
     // and hardened OEM kernels may reject RWX even for a private app mapping.
@@ -60,8 +66,10 @@ bool decryptRuntimeBitcode() {
     rc4_state state{};
     rc4_init(&state, reinterpret_cast<const u_char *>(PARALLAX_UNKNOWN_DATA), 16);
     rc4_crypt(&state, reinterpret_cast<const u_char *>(target),
-              reinterpret_cast<u_char *>(plain), size);
+              reinterpret_cast<u_char *>(plain), static_cast<int>(size));
     memcpy(target, plain, size);
+    memset(plain, 0, size);
+    memset(&state, 0, sizeof(state));
     free(plain);
 
     // ARM has separate data/instruction caches. Explicitly invalidate the instruction

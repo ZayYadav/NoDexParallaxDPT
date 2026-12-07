@@ -6,6 +6,7 @@ import com.iyxan23.zipalignjava.ZipAlign;
 import com.parallax.parallax.Parallax;
 import com.parallax.parallax.config.Const;
 import com.parallax.parallax.config.ProtectRules;
+import com.parallax.parallax.config.ProtectionSettings;
 import com.parallax.parallax.config.ShellConfig;
 import com.parallax.parallax.dex.JunkCodeGenerator;
 import com.parallax.parallax.elf.ReadElf;
@@ -18,6 +19,7 @@ import com.parallax.parallax.util.FileUtils;
 import com.parallax.parallax.util.HexUtils;
 import com.parallax.parallax.util.IoUtils;
 import com.parallax.parallax.util.KeyUtils;
+import com.parallax.parallax.util.KeystoreUtils;
 import com.parallax.parallax.util.LogUtils;
 import com.parallax.parallax.util.MultiDexCodeUtils;
 import com.parallax.parallax.util.StringUtils;
@@ -70,6 +72,39 @@ public abstract class AndroidPackage {
         public String protectConfigFile = null;
         public boolean verifySign = false;
         public int riskCheckFlags = 0;
+        public boolean keystoreLock = false;
+        /** null when --keystore-lock was not supplied; config value then wins. */
+        public Boolean keystoreLockOverride = null;
+        public String keystorePath = null;
+        public String keyAlias = null;
+        public String protectionProfile = null;
+        public List<String> authorizedSignHashes = new ArrayList<>();
+
+        public Builder keystoreLock(Boolean keystoreLock) {
+            this.keystoreLock = Boolean.TRUE.equals(keystoreLock);
+            this.keystoreLockOverride = keystoreLock;
+            return this;
+        }
+
+        public Builder keystorePath(String keystorePath) {
+            this.keystorePath = keystorePath;
+            return this;
+        }
+
+        public Builder keyAlias(String keyAlias) {
+            this.keyAlias = keyAlias;
+            return this;
+        }
+
+        public Builder protectionProfile(String protectionProfile) {
+            this.protectionProfile = protectionProfile;
+            return this;
+        }
+
+        public Builder authorizedSignHashes(List<String> authorizedSignHashes) {
+            this.authorizedSignHashes = authorizedSignHashes;
+            return this;
+        }
 
         public Builder filePath(String path) {
             this.filePath = path;
@@ -158,6 +193,12 @@ public abstract class AndroidPackage {
     private String protectConfigFile;
     private boolean verifySign = false;
     private int riskCheckFlags = 0;
+    private boolean keystoreLock = false;
+    private Boolean keystoreLockOverride = null;
+    private String keystorePath = null;
+    private String keyAlias = null;
+    private String protectionProfile = null;
+    private List<String> authorizedSignHashes = new ArrayList<>();
 
     public AndroidPackage(Builder builder) {
         setFilePath(builder.filePath);
@@ -174,6 +215,42 @@ public abstract class AndroidPackage {
         setProtectConfigFile(builder.protectConfigFile);
         setVerifySign(builder.verifySign);
         setRiskCheckFlags(builder.riskCheckFlags);
+        setKeystoreLock(builder.keystoreLock);
+        this.keystoreLockOverride = builder.keystoreLockOverride;
+        this.keystorePath = builder.keystorePath;
+        this.keyAlias = builder.keyAlias;
+        this.protectionProfile = builder.protectionProfile;
+        this.authorizedSignHashes = builder.authorizedSignHashes == null
+                ? new ArrayList<>() : new ArrayList<>(builder.authorizedSignHashes);
+    }
+
+    public boolean isKeystoreLock() {
+        return keystoreLock;
+    }
+
+    public void setKeystoreLock(boolean keystoreLock) {
+        this.keystoreLock = keystoreLock;
+    }
+
+    /** Explicit CLI value wins; otherwise an enabled protect-config lock is preserved. */
+    public boolean effectiveKeystoreLock(ShellConfig config) {
+        return keystoreLockOverride != null ? keystoreLockOverride : config.isKeystoreLock();
+    }
+
+    public String getKeystorePath() {
+        return keystorePath;
+    }
+
+    public String getKeyAlias() {
+        return keyAlias;
+    }
+
+    public String getProtectionProfile() {
+        return protectionProfile;
+    }
+
+    public List<String> getAuthorizedSignHashes() {
+        return authorizedSignHashes;
     }
 
     public void setProtectConfigFile(String protectConfigFile) {
@@ -373,11 +450,19 @@ public abstract class AndroidPackage {
         ShellConfig shellConfig = ShellConfig.getInstance();
         String json = shellConfig.toJson();
         String keyMaterial = packageName + "_" + buildKey;
-        LogUtils.info("Write config: " + json);
         byte[] masterKey = CryptoUtils.hmacSha256(key, keyMaterial);
-        byte[] iv = KeyUtils.generateIV(key);
-        byte[] secData = CryptoUtils.encryptAuthenticatedConfig(masterKey, iv, json.getBytes(StandardCharsets.UTF_8));
-        IoUtils.writeFile(configFile.getAbsolutePath(), secData);
+        byte[] plaintext = json.getBytes(StandardCharsets.UTF_8);
+        try {
+            // PAR2: AES-256-GCM with a fresh CSPRNG nonce and authenticated header/AAD.
+            byte[] secData = CryptoUtils.encryptAuthenticatedConfig(masterKey, plaintext);
+            IoUtils.writeFile(configFile.getAbsolutePath(), secData);
+            // Log size and version only; never log configuration plaintext or credentials.
+            LogUtils.info("Wrote authenticated protection config (v%d, %d bytes)",
+                    shellConfig.getConfigVersion(), secData.length);
+        } finally {
+            CryptoUtils.secureWipe(masterKey);
+            CryptoUtils.secureWipe(plaintext);
+        }
     }
 
     /**
@@ -970,7 +1055,11 @@ public abstract class AndroidPackage {
                     shellConfigFromFile.setShellPackageName(autoShellPackageName);
                 }
 
-                LogUtils.info("Use config: %s", shellConfigFromFile);
+                LogUtils.noisy("Loaded protect-config: profile=%s, keystoreLock=%s, signatureConfigured=%s",
+                        shellConfigFromFile.getProtectionSettings() == null ? "ULTRA"
+                                : shellConfigFromFile.getProtectionSettings().getProfile(),
+                        shellConfigFromFile.isKeystoreLock(),
+                        shellConfigFromFile.getSignatureConfig() != null);
                 shellConfig.init(shellConfigFromFile);
 
             }
@@ -1006,87 +1095,78 @@ public abstract class AndroidPackage {
         LogUtils.info("Shell package name: %s", shellPackageName);
     }
 
-    private KeyStore loadKeyStore(InputStream inputStream, char[] password) {
-        byte[] data;
-        try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = inputStream.read(buf)) != -1) {
-                baos.write(buf, 0, n);
-            }
-            data = baos.toByteArray();
-        } catch (IOException e) {
+    /**
+     * Compute a certificate digest from an explicitly supplied keystore only.
+     * The bundled debug keystore is never used as a signature-lock identity.
+     */
+    private String computeCertificateSha256(String keystorePath, String alias, String storePassword) {
+        if (org.apache.commons.lang3.StringUtils.isBlank(keystorePath)
+                || org.apache.commons.lang3.StringUtils.isBlank(alias)
+                || org.apache.commons.lang3.StringUtils.isBlank(storePassword)) {
             return null;
         }
-        for (String type : new String[]{"JKS", "PKCS12", "BKS"}) {
-            try {
-                KeyStore ks = KeyStore.getInstance(type);
-                ks.load(new ByteArrayInputStream(data), password);
-                LogUtils.info("Loaded keystore as " + type);
-                return ks;
-            } catch (Exception ignored) {
+        char[] password = storePassword.toCharArray();
+        try {
+            String digest = KeystoreUtils.certificateSha256(keystorePath, alias, password);
+            if (digest == null) {
+                LogUtils.error("Failed to compute certificate SHA-256 for alias: " + alias);
             }
+            return digest;
+        } finally {
+            java.util.Arrays.fill(password, '\0');
         }
-        return null;
     }
 
-    private String computeSignatureSha256() {
-        ShellConfig shellConfig = ShellConfig.getInstance();
+    /**
+     * MODE B — optional Keystore.jks lock. Fail closed: any missing keystore, bad
+     * password, missing alias or unreadable certificate aborts protection instead of
+     * silently downgrading to unlocked mode.
+     */
+    private void configureLockedSignature(ShellConfig shellConfig) {
         ShellConfig.SignatureConfig sigConfig = shellConfig.getSignatureConfig();
-
-        String keystorePath = null;
-        String storePassword = Const.STORE_PASSWORD;
-        String alias = Const.KEY_ALIAS;
-
-        if (sigConfig != null
-                && !org.apache.commons.lang3.StringUtils.isBlank(sigConfig.getKeystore())
-                && new File(sigConfig.getKeystore()).exists()) {
+        String keystorePath = getKeystorePath();
+        if (org.apache.commons.lang3.StringUtils.isBlank(keystorePath) && sigConfig != null) {
             keystorePath = sigConfig.getKeystore();
-            if (!org.apache.commons.lang3.StringUtils.isBlank(sigConfig.getStorePassword())) {
-                storePassword = sigConfig.getStorePassword();
-            }
-            if (!org.apache.commons.lang3.StringUtils.isBlank(sigConfig.getAlias())) {
-                alias = sigConfig.getAlias();
-            }
-            LogUtils.info("Computing SHA-256 from signing keystore: " + keystorePath);
-        } else {
-            LogUtils.info("Computing SHA-256 from default keystore");
+        }
+        String alias = getKeyAlias();
+        if (org.apache.commons.lang3.StringUtils.isBlank(alias) && sigConfig != null) {
+            alias = sigConfig.getAlias();
+        }
+        if (org.apache.commons.lang3.StringUtils.isBlank(alias)) {
+            alias = Const.KEY_ALIAS;
+        }
+        String storePassword = (sigConfig == null) ? null : sigConfig.getStorePassword();
+        if (org.apache.commons.lang3.StringUtils.isBlank(storePassword)) {
+            storePassword = Const.STORE_PASSWORD;
         }
 
-        try {
-            KeyStore ks = null;
-            char[] pwdChars = storePassword.toCharArray();
-            if (keystorePath != null) {
-                try (FileInputStream fis = new FileInputStream(keystorePath)) {
-                    ks = loadKeyStore(fis, pwdChars);
-                }
-            }
-
-            if (ks == null) {
-                LogUtils.error("Failed to load keystore");
-                return null;
-            }
-
-            Certificate cert = ks.getCertificate(alias);
-            if (cert == null) {
-                LogUtils.error("Certificate not found for alias: " + alias);
-                return null;
-            }
-
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] hash = md.digest(cert.getEncoded());
-
-            StringBuilder sb = new StringBuilder();
-            for (byte b : hash) {
-                sb.append(String.format(Locale.US, "%02x", b));
-            }
-            return sb.toString();
-
-        } catch (Exception e) {
-            LogUtils.error("Failed to compute certificate SHA-256: " + e.getMessage());
-            return null;
+        if (org.apache.commons.lang3.StringUtils.isBlank(keystorePath)
+                || !new File(keystorePath).isFile()) {
+            throw new IllegalStateException(
+                    "--keystore-lock=true requires an existing explicit keystore "
+                            + "(--keystore <path> or protect-config signature.keystore). "
+                            + "The bundled debug keystore is not accepted.");
         }
+
+        String sha256 = computeCertificateSha256(keystorePath, alias, storePassword);
+        if (sha256 == null || sha256.length() != 64) {
+            throw new IllegalStateException(
+                    "Cannot read certificate for keystore lock alias '" + alias
+                            + "'; locked mode aborted (no silent downgrade).");
+        }
+
+        // Bind signing to the same keystore so the protected artifact actually carries
+        // the digest embedded in its authenticated protection configuration.
+        if (sigConfig == null) {
+            sigConfig = new ShellConfig.SignatureConfig();
+            shellConfig.setSignatureConfig(sigConfig);
+        }
+        sigConfig.setKeystore(keystorePath);
+        sigConfig.setAlias(alias);
+
+        shellConfig.setAppSignSha256(sha256);
+        shellConfig.setKeystoreLock(true);
+        LogUtils.info("Signature lock enabled; certificate SHA-256 bound: %s", sha256);
     }
 
     public void protect() throws IOException {
@@ -1112,13 +1192,21 @@ public abstract class AndroidPackage {
         // Merge CLI flags into config-file flags (each bit = one switch)
         shellConfig.setRiskCheckFlags(shellConfig.getRiskCheckFlags() | getRiskCheckFlags());
 
-        if (isVerifySign()) {
-            String sha256 = computeSignatureSha256();
-            if (sha256 != null) {
-                shellConfig.setAppSignSha256(sha256);
-                LogUtils.info("Signature verification enabled, SHA-256: " + sha256);
-            } else {
-                LogUtils.error("Failed to compute certificate SHA-256, signature verification disabled.");
+        if (!org.apache.commons.lang3.StringUtils.isBlank(getProtectionProfile())) {
+            shellConfig.setProtectionSettings(ProtectionSettings.forProfile(getProtectionProfile()));
+        }
+        shellConfig.setAuthorizedSignSha256(getAuthorizedSignHashes());
+
+        if (effectiveKeystoreLock(shellConfig)) {
+            configureLockedSignature(shellConfig);
+        } else {
+            // MODE A (default): no keystore dependency of any kind. The bundled
+            // debug keystore is never consulted for identity binding.
+            shellConfig.setKeystoreLock(false);
+            shellConfig.setAppSignSha256(null);
+            if (isVerifySign()) {
+                LogUtils.warn("--verify-sign needs --keystore-lock=true with an explicit "
+                        + "keystore; verification stays off in unlocked mode.");
             }
         }
 

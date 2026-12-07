@@ -53,7 +53,9 @@ struct VmProgram {
     std::vector<VmOp> ops;
 };
 
-std::unordered_map<uint32_t, VmProgram> g_programs;
+// Programs are immutable after load; publish them as shared_ptr so JNI threads can
+// hold a stable snapshot without serializing program execution under g_load_mutex.
+std::unordered_map<uint32_t, std::shared_ptr<VmProgram>> g_programs;
 std::mutex g_load_mutex;
 bool g_load_attempted = false;
 bool g_payload_present = false;
@@ -135,37 +137,55 @@ static bool parsePayload(const std::vector<uint8_t> &raw) {
             p.ops.push_back(op);
         }
         for (const VmOp &op : p.ops) if (!validate(p, op)) return false;
-        parsed.emplace(id, std::move(p));
+        parsed.emplace(id, std::make_shared<VmProgram>(std::move(p)));
     }
     if (cursor != raw.size()) return false;
+    // Called while loadHighValueVm holds g_load_mutex.
     g_programs.swap(parsed);
     return true;
 }
 
-static void tamper() {
+/** Caller already holds g_load_mutex. */
+static void tamperLocked() {
     g_programs.clear();
+    g_payload_present = false;
+}
+
+static void tamper() {
+    {
+        std::lock_guard<std::mutex> guard(g_load_mutex);
+        tamperLocked();
+    }
     reportSecurityRisk(PARALLAX_SECURITY_PAYLOAD_TAMPER_BIT);
 }
 
 static bool arithmeticException(JNIEnv *env) {
     jclass cls = env->FindClass("java/lang/ArithmeticException");
-    if (cls != nullptr) env->ThrowNew(cls, "/ by zero");
+    if (cls != nullptr) {
+        env->ThrowNew(cls, "/ by zero");
+        env->DeleteLocalRef(cls);
+    }
     return false;
 }
 
 static bool run(JNIEnv *env, uint32_t id, const jint *args, size_t argc,
                 bool expectValue, jint *out) {
     loadHighValueVm(env);
-    if (!g_payload_present) {
-        reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
-        return false;
+    std::shared_ptr<VmProgram> held;
+    {
+        std::lock_guard<std::mutex> guard(g_load_mutex);
+        if (!g_payload_present) {
+            reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
+            return false;
+        }
+        auto found = g_programs.find(id);
+        if (found == g_programs.end()) {
+            reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
+            return false;
+        }
+        held = found->second;
     }
-    auto found = g_programs.find(id);
-    if (found == g_programs.end()) {
-        reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
-        return false;
-    }
-    const VmProgram &p = found->second;
+    const VmProgram &p = *held;
     if (p.parameters != argc || p.returnsValue != expectValue) {
         reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
         return false;
@@ -287,7 +307,6 @@ void loadHighValueVm(JNIEnv *env) {
         unload_package(apk, apkSize);
         return; // Feature is optional for APKs protected without --high-value-methods.
     }
-    g_payload_present = true;
     auto [entryData, entrySize] = entry.value();
     std::unique_ptr<uint8_t[]> entryOwner(entryData);
 
@@ -319,7 +338,13 @@ void loadHighValueVm(JNIEnv *env) {
     } while (false);
 
     unload_package(apk, apkSize);
-    if (!ok) tamper();
+    if (!ok) {
+        tamperLocked();
+        reportSecurityRisk(PARALLAX_SECURITY_PAYLOAD_TAMPER_BIT);
+    } else {
+        // Only a fully authenticated and validated payload may be marked present.
+        g_payload_present = true;
+    }
 }
 
 jint highValueVmI0(JNIEnv *env, jclass, jint id) { return callInt(env, id, nullptr, 0); }

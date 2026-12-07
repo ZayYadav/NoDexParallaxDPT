@@ -582,5 +582,37 @@ dependencies {
     implementation("com.google.guava:guava:33.4.8-jre")
     implementation group: 'com.alibaba.fastjson2', name: 'fastjson2', version: '2.0.60'
 
-    testImplementation 'junit:junit:4.+'
+    testImplementation 'junit:junit:4.13.2'
 }
+
+// Dependency inventory for release reproduciability / vulnerability triage.
+// Emitted next to parallax.jar so an artifact bundle can be checked against it.
+tasks.register('generateSbom') {
+    group = 'verification'
+    description = 'Write a CycloneDX-style inventory of resolved CLI dependencies.'
+    def sbomFile = new File("$rootProject.projectDir/executable/sbom.json")
+    outputs.file(sbomFile)
+    doLast {
+        def components = configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.collect { artifact ->
+            def id = artifact.moduleVersion.id
+            [
+                type      : 'library',
+                name      : "${id.group}:${id.name}".toString(),
+                version   : id.version,
+                'bom-ref' : "${id.group}:${id.name}@${id.version}".toString()
+            ]
+        }.sort { it.name }
+        def sbom = [
+            bomFormat: 'CycloneDX',
+            specVersion: '1.5',
+            version: 1,
+            metadata: [component: [type: 'application', name: 'parallax-cli', version: appVersionName]],
+            components: components
+        ]
+        sbomFile.parentFile.mkdirs()
+        sbomFile.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(sbom))
+        println("Wrote dependency SBOM: ${sbomFile}")
+    }
+}
+
+tasks.named('jar') { finalizedBy 'generateSbom' }

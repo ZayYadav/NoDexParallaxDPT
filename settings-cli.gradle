@@ -1,0 +1,23 @@
+// CLI-only test harness. Allows `./gradlew -c settings-cli.gradle -b build-cli.gradle :parallax:test`
+// on hosts without the Android SDK. It deliberately excludes :shell (which needs NDK/SDK)
+// and never touches release signing material.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "parallax-cli-tests"
+rootProject.buildFileName = 'build-cli.gradle'
+include ':parallax'
+project(':parallax').projectDir = file('parallax')

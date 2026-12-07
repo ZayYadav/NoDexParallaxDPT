@@ -1,7 +1,9 @@
 package com.parallax.parallax.dex;
 
 import com.parallax.parallax.config.Const;
+import com.parallax.parallax.util.FileUtils;
 import com.parallax.parallax.util.LogUtils;
+import com.parallax.parallax.vm.VmCoverageReport;
 
 import java.io.File;
 import java.io.IOException;
@@ -104,6 +106,16 @@ public final class HighValueVmCoordinator {
         File assets = ensureAssets(workspace);
         HighValueVmFourLayerCodec.writeEncryptedPayload(new File(assets, VM4_ASSET), programs, encKey);
         Files.deleteIfExists(new File(assets, CLASSIC_VM_ASSET).toPath());
+        VmCoverageReport coverage = new VmCoverageReport();
+        coverage.setTotalMethods(rules.size());
+        coverage.setEligibleMethods(rules.size());
+        coverage.setSelectedVm4(programs.size());
+        coverage.setExcludedByRules(Math.max(0, rules.size() - programs.size()));
+        for (HighValueVmTransformer.Program program : programs) {
+            coverage.markTransformed("vm4#" + program.id, true);
+        }
+        writeCoverage(coverage);
+
         prepared = true;
         LogUtils.info("Explicit high-value VM4 prepared before DPT extraction: %d method(s)",
                 programs.size());
@@ -114,6 +126,16 @@ public final class HighValueVmCoordinator {
             throws IOException {
         AutomaticVmSelector.Selection selection = AutomaticVmSelector.select(dexFiles);
         if (selection.getSelectedCount() == 0) {
+            VmCoverageReport coverage = new VmCoverageReport();
+            coverage.setTotalMethods(selection.getTotalMethods());
+            coverage.setEligibleMethods(selection.getEligibleCount());
+            for (String rejection : selection.getRejections()) {
+                int separator = rejection.lastIndexOf(" :: ");
+                String signature = separator > 0 ? rejection.substring(0, separator) : rejection;
+                String reason = separator > 0 ? rejection.substring(separator + 4) : "unknown";
+                coverage.addUnsupported(signature, reason);
+            }
+            writeCoverage(coverage);
             prepared = true;
             LogUtils.info("Automatic VM routing: no safe eligible methods; normal DPT path retained.");
             return 0;
@@ -123,6 +145,7 @@ public final class HighValueVmCoordinator {
         List<HighValueVmTransformer.Program> vm4Programs = new ArrayList<>();
         int nextVmId = 1;
         int nextVm4Id = VM4_ID_BASE;
+        int fallbackCount = 0;
 
         for (File dex : dexFiles) {
             File original = new File(dex.getAbsolutePath() + ".auto-vm.orig");
@@ -166,6 +189,7 @@ public final class HighValueVmCoordinator {
                 vm4Programs.subList(vm4StartSize, vm4Programs.size()).clear();
                 nextVmId = vmIdBefore;
                 nextVm4Id = vm4IdBefore;
+                fallbackCount++;
                 LogUtils.info("Automatic VM fallback for %s: %s", dex.getName(),
                         automaticFailure.getMessage());
             } finally {
@@ -176,6 +200,39 @@ public final class HighValueVmCoordinator {
         }
 
         int total = vmPrograms.size() + vm4Programs.size();
+
+        VmCoverageReport coverage = new VmCoverageReport();
+        coverage.setTotalMethods(selection.getTotalMethods());
+        coverage.setEligibleMethods(selection.getEligibleCount());
+        coverage.setSelectedVm(selection.getVmRules().size());
+        coverage.setSelectedVm4(selection.getVm4Rules().size());
+        int frameworkExcluded = 0;
+        for (String rejection : selection.getRejections()) {
+            int separator = rejection.lastIndexOf(" :: ");
+            String signature = separator > 0 ? rejection.substring(0, separator) : rejection;
+            String reason = separator > 0 ? rejection.substring(separator + 4) : "unknown";
+            if ("framework/excluded class".equals(reason)) {
+                frameworkExcluded++;
+            } else {
+                coverage.addUnsupported(signature, reason);
+            }
+        }
+        coverage.setExcludedFramework(frameworkExcluded);
+        for (String programId : selectedRuleIds(selection)) {
+            coverage.recordMethod(programId, true);
+        }
+        coverage.setTransformationFailures(Math.max(0, selection.getSelectedCount() - total));
+        for (int i = 0; i < fallbackCount; i++) {
+            coverage.addFallback("per-DEX transformation fallback #" + (i + 1));
+        }
+        for (HighValueVmTransformer.Program program : vmPrograms) {
+            coverage.markTransformed("classic#" + program.id, false);
+        }
+        for (HighValueVmTransformer.Program program : vm4Programs) {
+            coverage.markTransformed("vm4#" + program.id, true);
+        }
+        writeCoverage(coverage);
+
         if (total == 0) {
             prepared = true;
             LogUtils.info("Automatic VM routing safely fell back to normal DPT for all candidates.");
@@ -196,6 +253,25 @@ public final class HighValueVmCoordinator {
                 vmPrograms.size(), vm4Programs.size(), selection.getSelectedCount(),
                 selection.getEligibleCount());
         return total;
+    }
+
+    private static java.util.List<String> selectedRuleIds(AutomaticVmSelector.Selection selection) {
+        java.util.List<String> ids = new ArrayList<>();
+        for (HighValueVmTransformer.Rule rule : selection.getVmRules()) ids.add(rule.getSource());
+        for (HighValueVmTransformer.Rule rule : selection.getVm4Rules()) ids.add(rule.getSource());
+        return ids;
+    }
+
+    private static void writeCoverage(VmCoverageReport coverage) throws IOException {
+        String executable = FileUtils.getExecutablePath();
+        if (executable == null || executable.isEmpty()) {
+            LogUtils.warn("VM coverage report skipped: executable path unavailable");
+            return;
+        }
+        File output = new File(executable, "vm-coverage.json");
+        coverage.write(output);
+        LogUtils.info(coverage.toText());
+        LogUtils.info("VM coverage report: %s", output.getAbsolutePath());
     }
 
     private static File ensureAssets(File workspace) throws IOException {

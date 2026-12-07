@@ -482,6 +482,7 @@ public class Apk extends AndroidPackage {
         } catch (Exception e) {
             throw new IllegalStateException("APK protection failed", e);
         } finally {
+            CryptoUtils.secureWipe(encKey);
             File apkMainProcessFile = new File(apkMainProcessPath);
             if (apkMainProcessFile.exists()) {
                 FileUtils.deleteRecurse(apkMainProcessFile);

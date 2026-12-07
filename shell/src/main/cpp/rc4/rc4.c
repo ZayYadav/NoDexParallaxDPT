@@ -58,6 +58,10 @@ rc4_init(struct rc4_state *const state, const u_char *key, int keylen)
     u_char j;
     int i;
 
+    if (state == NULL || key == NULL || keylen <= 0) {
+        return;
+    }
+
     /* Initialize state with identity permutation */
     for (i = 0; i < 256; i++)
         state->perm[i] = (u_char)i;
@@ -83,6 +87,10 @@ rc4_crypt(struct rc4_state *const state,
 {
     int i;
     u_char j;
+
+    if (state == NULL || inbuf == NULL || outbuf == NULL || buflen <= 0) {
+        return;
+    }
 
     for (i = 0; i < buflen; i++) {
 

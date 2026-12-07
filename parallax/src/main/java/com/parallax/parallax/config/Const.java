@@ -45,6 +45,14 @@ public class Const {
     public static final String OPTION_VERIFY_SIGN = "vs";
     public static final String OPTION_VERIFY_SIGN_LONG = "verify-sign";
 
+    // Optional signature locking. Default is false; the bundled debug keystore is never
+    // used as a production signing identity or as an implicit lock source.
+    public static final String OPTION_KEYSTORE_LOCK_LONG = "keystore-lock";
+    public static final String OPTION_KEYSTORE_PATH_LONG = "keystore";
+    public static final String OPTION_KEY_ALIAS_LONG = "key-alias";
+    public static final String OPTION_PROTECTION_PROFILE_LONG = "protection-profile";
+    public static final String OPTION_AUTHORIZED_SIGN_LONG = "authorized-sign";
+
     public static final String OPTION_DISABLE_FRIDA_DETECT_LONG = "disable-frida-detect";
     public static final String OPTION_DISABLE_CRC_DETECT_LONG = "disable-crc-detect";
     public static final String OPTION_DISABLE_ANTI_DEBUG_LONG = "disable-anti-debug";

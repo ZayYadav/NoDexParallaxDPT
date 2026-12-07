@@ -18,6 +18,15 @@ std::vector<uint8_t> hmac_sha256(const uint8_t *key,
                                  const uint8_t *input,
                                  size_t input_len);
 
+/** HKDF-SHA256 (RFC 5869) extract-and-expand with domain-separated info. */
+std::vector<uint8_t> hkdf_sha256(const uint8_t *ikm,
+                                 size_t ikm_len,
+                                 const uint8_t *salt,
+                                 size_t salt_len,
+                                 const uint8_t *info,
+                                 size_t info_len,
+                                 size_t output_len);
+
 std::vector<uint8_t> aes_cbc_decrypt(const uint8_t *key,
                                      size_t key_bits,
                                      const uint8_t *iv,

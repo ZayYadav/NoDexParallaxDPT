@@ -15,6 +15,8 @@
 #include <sys/wait.h>
 
 #include <jni.h>
+#include <string>
+#include <vector>
 
 #include "parallax_util.h"
 #include "parallax_log.h"
@@ -32,7 +34,9 @@ void detectFrida();
 void detectDebugger();
 void detectRisk();
 void junkCodeDexProtect(JNIEnv *env);
-void verifyAppSignature(JNIEnv *env, jobject context, const char *expectedSha256);
+/** Accepts the locked certificate plus any configured rotation / distribution digests. */
+void verifyAppSignature(JNIEnv *env, jobject context, const char *expectedSha256,
+                        const std::vector<std::string> &authorized = {});
 void verifyLibcTextCrc();
 
 // Runtime detectors report into this shared state instead of terminating the process.

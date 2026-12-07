@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 concurrency:
   group: parallax-build-${{ github.ref }}
@@ -24,9 +25,23 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
+
+      - name: Secret scanning
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Initialize CodeQL (Java/Kotlin)
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: java-kotlin
+          build-mode: none
+
+      - name: Analyze with CodeQL
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
 
       - name: Restore pinned native dependencies
         shell: bash
@@ -52,13 +67,13 @@ jobs:
           fetch_dep https://github.com/Mbed-TLS/mbedtls.git shell/src/main/cpp/external/mbedtls e185d7fd85499c8ce5ca2a54f5cf8fe7dbe3f8df
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
 
       - name: Install Android SDK components
         shell: bash
@@ -77,6 +92,18 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon clean
+
+      - name: Run SDK-free CLI security tests
+        shell: bash
+        run: |
+          # Crypto, profile and signature-lock configuration tests do not need the SDK.
+          ./gradlew --no-daemon -c settings-cli.gradle :parallax:test
+
+      - name: Generate CLI dependency SBOM
+        shell: bash
+        run: |
+          ./gradlew --no-daemon -c settings-cli.gradle :parallax:generateSbom
+          test -s executable/sbom.json
 
       - name: Run runtime compatibility tests
         shell: bash
@@ -218,6 +245,20 @@ jobs:
           echo "Build outputs verified:"
           find executable -maxdepth 4 -type f -print | sort
 
+      - name: Generate SHA-256 artifact manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "# NoDexParallaxDPT release artifact manifest"
+            echo "# sha256  path"
+            find executable -type f -print0 | sort -z | while IFS= read -r -d '' file; do
+              sha256sum "$file"
+            done
+          } > executable/SHA256SUMS.txt
+          test -s executable/SHA256SUMS.txt
+          cat executable/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify native ELF hardening
         shell: bash
         run: |
@@ -288,11 +329,14 @@ jobs:
           echo "- static symbol table in release SO: rejected" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: NoDexParallaxDPT-${{ github.sha }}
           path: |
             executable/parallax.jar
+            executable/sbom.json
+            executable/vm-coverage.json
+            executable/SHA256SUMS.txt
             executable/shell-files/**
           if-no-files-found: error
           retention-days: 14

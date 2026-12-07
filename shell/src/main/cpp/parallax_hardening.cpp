@@ -1,3 +1,4 @@
+#include <atomic>
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -230,9 +231,17 @@ static void parallax_harden_process() {
     lockProcessDumping();
     hardenSensitiveAnonymousMappings();
 
+    // Repeated dlopen must not stack duplicate watchdog threads.
+    static std::atomic<bool> started{false};
+    bool expected = false;
+    if (!started.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
     pthread_t watchdog{};
     if (pthread_create(&watchdog, nullptr, parallaxHardeningWatchdog, nullptr) == 0) {
         (void) pthread_detach(watchdog);
+    } else {
+        started.store(false, std::memory_order_release);
     }
 #endif
 }

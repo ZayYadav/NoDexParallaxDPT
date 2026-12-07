@@ -3,6 +3,7 @@ package com.parallax.parallax.builder;
 import com.parallax.parallax.config.Const;
 import com.parallax.parallax.config.ShellConfig;
 import com.parallax.parallax.res.AabManifestEditor;
+import com.parallax.parallax.util.CryptoUtils;
 import com.parallax.parallax.util.FileUtils;
 import com.parallax.parallax.util.KeyUtils;
 import com.parallax.parallax.util.LogUtils;
@@ -199,6 +200,7 @@ public class Aab extends AndroidPackage {
         aab.writeConfig(aabMainProcessPath, encKey);
         aab.buildPackage(aabFile.getAbsolutePath(), aabMainProcessPath, FileUtils.getUserDir());
 
+        CryptoUtils.secureWipe(encKey);
         File aabMainProcessFile = new File(aabMainProcessPath);
         if (aabMainProcessFile.exists()) {
             FileUtils.deleteRecurse(aabMainProcessFile);

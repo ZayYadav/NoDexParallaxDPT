@@ -88,7 +88,7 @@ size_t parallax_readlink(int fd, char *result_path,size_t path_max_len);
 bool isMemReadable(const void *addr, size_t len);
 
 void getClassName(JNIEnv *env,jobject obj,char *destClassName,size_t max_len);
-void parseClassName(const char *src, char *dest);
+void parseClassName(const char *src, char *dest, size_t dest_len);
 void printTime(const char* msg,clock_t start);
 const char* getThreadName();
 

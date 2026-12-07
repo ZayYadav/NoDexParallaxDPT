@@ -154,9 +154,13 @@ namespace parallax {
     class DexFileUtils {
     public:
         static size_t readUleb128(uint8_t const *const data, uint64_t *const val);
-        static size_t readFields(uint8_t *data, parallax::dex::ClassDataField *fields, uint64_t count);
-        static size_t readMethods(uint8_t *data, parallax::dex::ClassDataMethod *method, uint64_t count);
-        static size_t getFieldsSize(uint8_t *data,uint64_t count);
+        /** Bounded variant: returns 0 on truncation, overflow or malformed continuation. */
+        static size_t readUleb128(uint8_t const *const data, uint64_t *const val, size_t available);
+        static size_t readFields(uint8_t *data, parallax::dex::ClassDataField *fields,
+                                 uint64_t count, size_t available);
+        static size_t readMethods(uint8_t *data, parallax::dex::ClassDataMethod *method,
+                                  uint64_t count, size_t available);
+        static size_t getFieldsSize(uint8_t *data, uint64_t count, size_t available);
     };
 
     namespace V21 {

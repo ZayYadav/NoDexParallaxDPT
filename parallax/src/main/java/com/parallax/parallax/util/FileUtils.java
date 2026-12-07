@@ -32,10 +32,24 @@ public class FileUtils {
     /**
      * Get a directory and create it if it doesn't exist
      */
+    /**
+     * Create working directories with owner-only permissions where the filesystem
+     * supports POSIX modes. Protection workspaces hold decrypted code items and config.
+     */
     public static File getDir(String path, String dirName){
         File dirFile = new File(path,dirName);
         if(!dirFile.exists()){
-            dirFile.mkdirs();
+            try {
+                java.nio.file.Path created = java.nio.file.Files.createDirectories(dirFile.toPath());
+                try {
+                    java.nio.file.Files.setPosixFilePermissions(created,
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+                } catch (UnsupportedOperationException ignored) {
+                    // Non-POSIX filesystem: creation still succeeds.
+                }
+            } catch (java.io.IOException e) {
+                dirFile.mkdirs();
+            }
         }
         return dirFile;
     }

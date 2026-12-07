@@ -3,6 +3,7 @@
 //
 
 #include "parallax_crypto.h"
+#include <algorithm>
 #include <cstring>
 #include <mbedtls/platform_util.h>
 
@@ -40,6 +41,56 @@ std::vector<uint8_t> hmac_sha256(const uint8_t *key,
         DLOGE("hmac-sha256 failed: %d", ret);
         return {};
     }
+    return out;
+}
+
+std::vector<uint8_t> hkdf_sha256(const uint8_t *ikm,
+                                 size_t ikm_len,
+                                 const uint8_t *salt,
+                                 size_t salt_len,
+                                 const uint8_t *info,
+                                 size_t info_len,
+                                 size_t output_len) {
+    if (ikm == nullptr || ikm_len == 0 || output_len == 0 || output_len > 255 * 32) {
+        DLOGE("invalid hkdf input");
+        return {};
+    }
+    uint8_t default_salt[32] = {0};
+    const uint8_t *effective_salt = salt;
+    size_t effective_salt_len = salt_len;
+    if (effective_salt == nullptr || effective_salt_len == 0) {
+        effective_salt = default_salt;
+        effective_salt_len = sizeof(default_salt);
+    }
+    std::vector<uint8_t> prk = hmac_sha256(effective_salt, effective_salt_len, ikm, ikm_len);
+    if (prk.size() != 32) {
+        return {};
+    }
+
+    std::vector<uint8_t> out(output_len);
+    std::vector<uint8_t> block;
+    size_t written = 0;
+    uint8_t counter = 1;
+    while (written < output_len) {
+        std::vector<uint8_t> input;
+        input.reserve(block.size() + info_len + 1);
+        input.insert(input.end(), block.begin(), block.end());
+        if (info != nullptr && info_len != 0) {
+            input.insert(input.end(), info, info + info_len);
+        }
+        input.push_back(counter);
+        block = hmac_sha256(prk.data(), prk.size(), input.data(), input.size());
+        if (block.size() != 32) {
+            secure_zero(prk.data(), prk.size());
+            return {};
+        }
+        const size_t take = std::min(block.size(), output_len - written);
+        memcpy(out.data() + written, block.data(), take);
+        written += take;
+        ++counter;
+    }
+    secure_zero(prk.data(), prk.size());
+    secure_zero(block.data(), block.size());
     return out;
 }
 
@@ -88,18 +139,29 @@ std::vector<uint8_t> aes_cbc_decrypt(const uint8_t *key,
     }
 
     if (!out_vec.empty()) {
-        uint8_t pad = out_vec.back();
-        DLOGD("padding: %d", pad);
-        if (pad > 0 && pad <= 16 && pad <= out_vec.size()) {
+        const uint8_t pad = out_vec.back();
+        bool valid = pad > 0 && pad <= 16 && pad <= out_vec.size();
+        // Constant-time PKCS#7 byte validation: all removed bytes must equal pad.
+        uint8_t diff = 0;
+        for (size_t i = 0; i < out_vec.size() && i < 16; ++i) {
+            const uint8_t expected = (i < static_cast<size_t>(pad)) ? pad : 0;
+            const uint8_t mask = static_cast<uint8_t>(-(static_cast<int>(i < static_cast<size_t>(pad))));
+            diff |= (out_vec[out_vec.size() - 1 - i] ^ expected) & mask;
+        }
+        valid = valid && (diff == 0);
+        if (valid) {
             out_vec.resize(out_vec.size() - pad);
         } else {
             DLOGE("invalid padding");
+            secure_zero(out_vec.data(), out_vec.size());
             mbedtls_aes_free(&ctx);
+            secure_zero(new_iv, sizeof(new_iv));
             return {};
         }
     }
 
     mbedtls_aes_free(&ctx);
+    secure_zero(new_iv, sizeof(new_iv));
 
     return out_vec;
 }

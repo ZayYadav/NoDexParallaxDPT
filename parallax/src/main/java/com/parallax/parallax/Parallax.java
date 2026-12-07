@@ -102,6 +102,21 @@ public class Parallax {
         return null;
     }
 
+    /** Strict boolean parsing: unknown values never silently downgrade locked mode. */
+    static boolean parseBooleanOption(String value, boolean defaultValue, String optionName) {
+        if (value == null || value.isEmpty()) {
+            return defaultValue;
+        }
+        String normalized = value.trim().toLowerCase(java.util.Locale.US);
+        if ("true".equals(normalized) || "1".equals(normalized) || "yes".equals(normalized)) {
+            return true;
+        }
+        if ("false".equals(normalized) || "0".equals(normalized) || "no".equals(normalized)) {
+            return false;
+        }
+        throw new IllegalArgumentException("--" + optionName + " expects true or false, got: " + value);
+    }
+
     private static AndroidPackage parseOptions(String[] args) {
         Options options = new Options();
         options.addOption(new Option(Const.OPTION_VERSION, Const.OPTION_VERSION_LONG, false, "Show program's version number."));
@@ -129,6 +144,18 @@ public class Parallax {
         options.addOption(new Option(null, Const.OPTION_DISABLE_FRIDA_DETECT_LONG, false, "Disable runtime Frida detection.\n"));
         options.addOption(new Option(null, Const.OPTION_DISABLE_CRC_DETECT_LONG, false, "Disable runtime libc .text CRC detection.\n"));
         options.addOption(new Option(null, Const.OPTION_DISABLE_ANTI_DEBUG_LONG, false, "Disable runtime anti-debug.\n"));
+        options.addOption(new Option(null, Const.OPTION_KEYSTORE_LOCK_LONG, true,
+                "Optional Keystore.jks signature lock: true|false (default false). When true, "
+                        + "an explicit keystore is required and the protected app is bound to its certificate.\n"));
+        options.addOption(new Option(null, Const.OPTION_KEYSTORE_PATH_LONG, true,
+                "Explicit keystore path for locked mode. Never read from the bundled debug keystore.\n"));
+        options.addOption(new Option(null, Const.OPTION_KEY_ALIAS_LONG, true,
+                "Key alias inside the explicit keystore (overrides protect-config alias).\n"));
+        options.addOption(new Option(null, Const.OPTION_PROTECTION_PROFILE_LONG, true,
+                "Protection profile: STANDARD|ADVANCED|ULTRA (default ULTRA).\n"));
+        options.addOption(new Option(null, Const.OPTION_AUTHORIZED_SIGN_LONG, true,
+                "Comma-separated extra certificate SHA-256 digests accepted for rotation or "
+                        + "Google Play App Signing distribution certificates.\n"));
 
         CommandLineParser commandLineParser = new DefaultParser();
         try {
@@ -171,6 +198,30 @@ public class Parallax {
                 riskCheckFlags |= Const.FLAG_DISABLE_ANTI_DEBUG;
             }
 
+            // null = not supplied: the protect-config value must then win, otherwise a
+            // config-file lock would be silently downgraded to unlocked mode.
+            Boolean keystoreLock = commandLine.hasOption(Const.OPTION_KEYSTORE_LOCK_LONG)
+                    ? parseBooleanOption(commandLine.getOptionValue(Const.OPTION_KEYSTORE_LOCK_LONG),
+                            false, Const.OPTION_KEYSTORE_LOCK_LONG)
+                    : null;
+            String keystorePath = commandLine.getOptionValue(Const.OPTION_KEYSTORE_PATH_LONG);
+            String keyAlias = commandLine.getOptionValue(Const.OPTION_KEY_ALIAS_LONG);
+            String profile = commandLine.getOptionValue(Const.OPTION_PROTECTION_PROFILE_LONG);
+            List<String> authorizedSignHashes = new ArrayList<>();
+            String authorizedSignValue = commandLine.getOptionValue(Const.OPTION_AUTHORIZED_SIGN_LONG);
+            if (authorizedSignValue != null && !authorizedSignValue.isEmpty()) {
+                for (String digest : authorizedSignValue.split(",")) {
+                    String normalized = digest.trim().toLowerCase(java.util.Locale.US);
+                    if (!normalized.isEmpty()) {
+                        if (!normalized.matches("[0-9a-f]{64}")) {
+                            usage(options, "--authorized-sign expects 64 hex characters: " + digest);
+                            return null;
+                        }
+                        authorizedSignHashes.add(normalized);
+                    }
+                }
+            }
+
             if(filePath.endsWith(".apk")) {
                 return new Apk.Builder()
                         .filePath(filePath)
@@ -186,6 +237,11 @@ public class Parallax {
                         .protectConfigFile(commandLine.getOptionValue(Const.OPTION_PROTECT_CONFIG))
                         .verifySign(commandLine.hasOption(Const.OPTION_VERIFY_SIGN))
                         .riskCheckFlags(riskCheckFlags)
+                        .keystoreLock(keystoreLock)
+                        .keystorePath(keystorePath)
+                        .keyAlias(keyAlias)
+                        .protectionProfile(profile)
+                        .authorizedSignHashes(authorizedSignHashes)
                         .build();
             }
             else if(filePath.endsWith(".aab")) {
@@ -207,6 +263,11 @@ public class Parallax {
                         .protectConfigFile(commandLine.getOptionValue(Const.OPTION_PROTECT_CONFIG))
                         .verifySign(commandLine.hasOption(Const.OPTION_VERIFY_SIGN))
                         .riskCheckFlags(riskCheckFlags)
+                        .keystoreLock(keystoreLock)
+                        .keystorePath(keystorePath)
+                        .keyAlias(keyAlias)
+                        .protectionProfile(profile)
+                        .authorizedSignHashes(authorizedSignHashes)
                         .build();
             }
             else {

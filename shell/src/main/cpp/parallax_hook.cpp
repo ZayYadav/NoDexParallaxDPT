@@ -3,6 +3,7 @@
 //
 
 #include <mutex>
+#include <new>
 #include <unordered_set>
 #include <unordered_map>
 #include <vector>
@@ -319,16 +320,29 @@ PARALLAX_ENCRYPT void patchClass(__unused const char* descriptor,
     }
 
     size_t read = 0;
+    const size_t available = dexSize - class_def->class_data_off_;
     auto *class_data = begin + class_def->class_data_off_;
+    const auto truncated = [&]() {
+        DLOGW("truncated class_data in protected dex=%d", dexIndex);
+        reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
+    };
 
     uint64_t static_fields_size = 0;
-    read += DexFileUtils::readUleb128(class_data + read, &static_fields_size);
+    size_t used = DexFileUtils::readUleb128(class_data + read, &static_fields_size, available - read);
+    if (used == 0) { truncated(); return; }
+    read += used;
     uint64_t instance_fields_size = 0;
-    read += DexFileUtils::readUleb128(class_data + read, &instance_fields_size);
+    used = DexFileUtils::readUleb128(class_data + read, &instance_fields_size, available - read);
+    if (used == 0) { truncated(); return; }
+    read += used;
     uint64_t direct_methods_size = 0;
-    read += DexFileUtils::readUleb128(class_data + read, &direct_methods_size);
+    used = DexFileUtils::readUleb128(class_data + read, &direct_methods_size, available - read);
+    if (used == 0) { truncated(); return; }
+    read += used;
     uint64_t virtual_methods_size = 0;
-    read += DexFileUtils::readUleb128(class_data + read, &virtual_methods_size);
+    used = DexFileUtils::readUleb128(class_data + read, &virtual_methods_size, available - read);
+    if (used == 0) { truncated(); return; }
+    read += used;
 
     // Valid DEX method counts are bounded by method_ids. Refuse absurd values rather than
     // allocating/parsing attacker- or layout-corrupted sizes in a class-loader callback.
@@ -339,20 +353,39 @@ PARALLAX_ENCRYPT void patchClass(__unused const char* descriptor,
         return;
     }
 
-    read += DexFileUtils::getFieldsSize(class_data + read, static_fields_size);
-    read += DexFileUtils::getFieldsSize(class_data + read, instance_fields_size);
-    if (class_def->class_data_off_ + read >= dexSize) {
+    used = DexFileUtils::getFieldsSize(class_data + read, static_fields_size, available - read);
+    if (used == 0) { truncated(); return; }
+    read += used;
+    used = DexFileUtils::getFieldsSize(class_data + read, instance_fields_size, available - read);
+    if (used == 0) { truncated(); return; }
+    read += used;
+    if (read >= available) {
         DLOGW("class_data fields exceed protected dex=%d", dexIndex);
         reportSecurityRisk(PARALLAX_SECURITY_RUNTIME_TAMPER_BIT);
         return;
     }
 
-    auto *directMethods = new dex::ClassDataMethod[direct_methods_size];
-    read += DexFileUtils::readMethods(class_data + read, directMethods, direct_methods_size);
-    auto *virtualMethods = new dex::ClassDataMethod[virtual_methods_size];
-    read += DexFileUtils::readMethods(class_data + read, virtualMethods, virtual_methods_size);
+    auto *directMethods = new (std::nothrow) dex::ClassDataMethod[direct_methods_size];
+    auto *virtualMethods = new (std::nothrow) dex::ClassDataMethod[virtual_methods_size];
+    if (directMethods == nullptr || virtualMethods == nullptr) {
+        delete[] directMethods;
+        delete[] virtualMethods;
+        return;
+    }
+    used = DexFileUtils::readMethods(class_data + read, directMethods,
+                                     direct_methods_size, available - read);
+    if (used == 0) {
+        delete[] directMethods; delete[] virtualMethods; truncated(); return;
+    }
+    read += used;
+    used = DexFileUtils::readMethods(class_data + read, virtualMethods,
+                                     virtual_methods_size, available - read);
+    if (used == 0) {
+        delete[] directMethods; delete[] virtualMethods; truncated(); return;
+    }
+    read += used;
 
-    if (class_def->class_data_off_ + read > dexSize) {
+    if (read > available) {
         delete[] directMethods;
         delete[] virtualMethods;
         DLOGW("class_data methods exceed protected dex=%d", dexIndex);

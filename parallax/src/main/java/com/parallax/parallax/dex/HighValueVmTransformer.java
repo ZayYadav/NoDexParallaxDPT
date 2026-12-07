@@ -21,12 +21,15 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethod;
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11x;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction12x;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31i;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c;
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference;
 import com.parallax.parallax.Parallax;
 import com.parallax.parallax.util.CryptoUtils;
+import com.parallax.parallax.util.DexStructureValidator;
 import com.parallax.parallax.util.LogUtils;
+import com.parallax.parallax.vm.VmIr;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -153,6 +156,17 @@ public final class HighValueVmTransformer {
             this.id = id; this.registerCount = registerCount; this.parameterCount = parameterCount;
             this.returnsValue = returnsValue; this.ops = ops;
         }
+
+        /** Canonical IR view used by validation and differential tests. */
+        public VmIr.Program toIr(String signature) {
+            List<VmIr.Instruction> instructions = new ArrayList<>(ops.size());
+            for (int i = 0; i < ops.size(); i++) {
+                VmOp op = ops.get(i);
+                instructions.add(new VmIr.Instruction(VmIr.Op.of(op.opcode),
+                        op.a, op.b, op.c, op.imm, op.target, i));
+            }
+            return new VmIr.Program(id, registerCount, parameterCount, returnsValue, instructions);
+        }
     }
 
     public static final class Result {
@@ -187,6 +201,11 @@ public final class HighValueVmTransformer {
 
     public static Result transform(File inputDex, File outputDex, List<Rule> rules,
                                    int firstMethodId, String bridgeClassSig) throws IOException {
+        DexStructureValidator.Report structure = DexStructureValidator.validate(
+                Files.readAllBytes(inputDex.toPath()));
+        if (!structure.isValid()) {
+            throw new IOException("Malformed DEX rejected before VM transformation: " + structure);
+        }
         DexBackedDexFile dex = DexFileFactory.loadDexFile(inputDex, Opcodes.getDefault());
         List<ClassDef> rewrittenClasses = new ArrayList<>();
         List<Program> programs = new ArrayList<>();
@@ -253,6 +272,7 @@ public final class HighValueVmTransformer {
             out.write(RAW_MAGIC);
             out.writeInt(programs.size());
             for (Program p : programs) {
+                VmIr.Validator.validate(p.toIr("classic#" + p.id));
                 out.writeInt(p.id);
                 out.writeShort(p.registerCount);
                 out.writeByte(p.parameterCount);
@@ -312,7 +332,11 @@ public final class HighValueVmTransformer {
             ops.add(translate(signature, i, address, addressToIndex));
             address += i.getCodeUnits();
         }
-        return new Program(methodId, registerCount, method.getParameterTypes().size(), returnsValue, ops);
+        Program program = new Program(methodId, registerCount,
+                method.getParameterTypes().size(), returnsValue, ops);
+        // Fail before any DEX is rewritten if IR is not fully valid and supported.
+        VmIr.Validator.validate(program.toIr(signature));
+        return program;
     }
 
     private static IOException unsupported(String signature, String why) {
@@ -421,8 +445,19 @@ public final class HighValueVmTransformer {
                 bridgeClassSig, (returnsValue ? "hvi" : "hvv") + params,
                 bridgeParams, returnsValue ? "I" : "V");
 
+        // Native runtimes load parameters into the HIGH registers (registers-count - params),
+        // matching the original Dalvik register layout. The v35c invoke can only pass
+        // consecutive registers 1..params, so copy each argument into its expected high
+        // slot first. Without these moves, methods with local registers receive wrong args.
+        int originalRegisters = method.getImplementation() == null
+                ? params + 1 : method.getImplementation().getRegisterCount();
+        int parameterBase = originalRegisters - params;
+
         List<Instruction> code = new ArrayList<>();
         code.add(new ImmutableInstruction31i(Opcode.CONST, 0, methodId));
+        for (int i = 0; i < params; i++) {
+            code.add(new ImmutableInstruction12x(Opcode.MOVE, parameterBase + i, 1 + i));
+        }
         code.add(new ImmutableInstruction35c(Opcode.INVOKE_STATIC, params + 1,
                 0, params >= 1 ? 1 : 0, params >= 2 ? 2 : 0,
                 params >= 3 ? 3 : 0, params >= 4 ? 4 : 0, bridge));
@@ -435,6 +470,7 @@ public final class HighValueVmTransformer {
         return new ImmutableMethod(method.getDefiningClass(), method.getName(), method.getParameters(),
                 method.getReturnType(), method.getAccessFlags(), method.getAnnotations(),
                 method.getHiddenApiRestrictions(),
-                new ImmutableMethodImplementation(params + 1, code, null, null));
+                new ImmutableMethodImplementation(Math.max(params + 1, originalRegisters),
+                        code, null, null));
     }
 }
