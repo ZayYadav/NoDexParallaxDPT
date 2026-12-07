@@ -7,7 +7,10 @@
 #include "external/json/json.hpp"
 
 #include <memory>
+#include <algorithm>
 #include <android/api-level.h>
+
+#include "reflect/android_app_ActivityThread.h"
 
 using namespace parallax;
 
@@ -461,17 +464,96 @@ PARALLAX_ENCRYPT jobject replaceApplicationOnLoadedApk(JNIEnv *env, jclass __unu
 }
 
 
+/**
+ * Resolve the configured JNI bridge class. JNI_OnLoad runs while System.loadLibrary()
+ * is on the stack, so env->FindClass() may resolve against the system class loader
+ * and miss application classes. Fall back to the live Application class loader, which
+ * owns the protected DEX and therefore the bridge class.
+ */
+PARALLAX_ENCRYPT static jclass findJniBridgeClass(JNIEnv *env) {
+    const std::string &slashName = g_shell_config.jni_class_name;
+    if (slashName.empty()) {
+        return nullptr;
+    }
+
+    jclass cls = env->FindClass(slashName.c_str());
+    if (cls != nullptr) {
+        return cls;
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+
+    jobject application = reflect::android_app_ActivityThread::currentApplication(env);
+    if (application == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        DLOGF("cannot obtain current application for JNI bridge lookup");
+        return nullptr;
+    }
+
+    jclass appClass = env->GetObjectClass(application);
+    if (appClass == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return nullptr;
+    }
+    jmethodID getClassLoader = env->GetMethodID(appClass, "getClassLoader",
+                                                "()Ljava/lang/ClassLoader;");
+    if (getClassLoader == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(appClass);
+        return nullptr;
+    }
+    jobject classLoader = env->CallObjectMethod(application, getClassLoader);
+    env->DeleteLocalRef(appClass);
+    if (classLoader == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        DLOGF("cannot obtain application class loader");
+        return nullptr;
+    }
+
+    jclass loaderClass = env->FindClass("java/lang/ClassLoader");
+    if (loaderClass == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(classLoader);
+        return nullptr;
+    }
+    jmethodID loadClass = env->GetMethodID(loaderClass, "loadClass",
+                                           "(Ljava/lang/String;)Ljava/lang/Class;");
+    if (loadClass == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(loaderClass);
+        env->DeleteLocalRef(classLoader);
+        return nullptr;
+    }
+
+    std::string binaryName = slashName;
+    std::replace(binaryName.begin(), binaryName.end(), '/', '.');
+    jstring name = env->NewStringUTF(binaryName.c_str());
+    jclass loaded = nullptr;
+    if (name != nullptr) {
+        loaded = static_cast<jclass>(env->CallObjectMethod(classLoader, loadClass, name));
+        env->DeleteLocalRef(name);
+    }
+    if (loaded == nullptr && env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    env->DeleteLocalRef(loaderClass);
+    env->DeleteLocalRef(classLoader);
+    return loaded;
+}
+
 PARALLAX_ENCRYPT static bool registerNativeMethods(JNIEnv *env) {
-    jclass JniBridgeClass = env->FindClass(g_shell_config.jni_class_name.c_str());
-    if(JniBridgeClass == nullptr) {
+    jclass JniBridgeClass = findJniBridgeClass(env);
+    if (JniBridgeClass == nullptr) {
         DLOGF("cannot find class: %s!", g_shell_config.jni_class_name.c_str());
         return JNI_FALSE;
     }
-    if (env->RegisterNatives(JniBridgeClass, gMethods, sizeof(gMethods) / sizeof(gMethods[0])) ==
-        0) {
-        return JNI_TRUE;
+    jint result = env->RegisterNatives(JniBridgeClass, gMethods,
+                                       sizeof(gMethods) / sizeof(gMethods[0]));
+    if (result != 0 && env->ExceptionCheck()) {
+        env->ExceptionClear();
     }
-    return JNI_FALSE;
+    return result == 0;
 }
 
 
