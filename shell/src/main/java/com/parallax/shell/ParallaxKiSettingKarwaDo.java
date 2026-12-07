@@ -55,6 +55,7 @@ public final class ParallaxKiSettingKarwaDo extends Application
     public static native Object ra(String appName);
     public static native void clinit();
     public static native int securityStatus(Context context);
+    public static native int runtimeSecurityState();
     public static native void scheduleExit(int delayMs);
 
     static boolean isProtectionBlocked() {
