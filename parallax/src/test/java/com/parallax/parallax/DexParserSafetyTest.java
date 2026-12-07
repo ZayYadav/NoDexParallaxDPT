@@ -18,6 +18,18 @@ public class DexParserSafetyTest {
     }
 
     @Test
+    public void validMapListWithHeaderIsAccepted() {
+        // map_list = uint32 item count + N * 12-byte map_item.
+        byte[] dex = new byte[112 + 4 + 12];
+        System.arraycopy(DexStructureValidator.emptyHeader(dex.length), 0, dex, 0, 112);
+        java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(dex).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        header.putInt(52, 112); // map_off
+        header.putInt(112, 1);  // one map item
+        Assert.assertTrue(DexStructureValidator.validate(dex).toString(),
+                DexStructureValidator.validate(dex).isValid());
+    }
+
+    @Test
     public void badHeaderFieldsAreRejected() {
         byte[] header = DexStructureValidator.emptyHeader(112);
         header[0] = 'X';

@@ -88,10 +88,14 @@ public final class DexStructureValidator {
                     || mapOff > dex.length || dex.length - mapOff < 4) {
                 report.add("map_off outside file");
             } else {
-                long mapItems = u32(ByteBuffer.wrap(dex, (int) mapOff, 4)
-                        .order(ByteOrder.LITTLE_ENDIAN), 0);
+                // ByteBuffer.wrap(array, offset, len) sets position=offset; absolute
+                // getInt(0) would read the DEX magic, not the map count. Use a plain wrap.
+                long mapItems = u32(ByteBuffer.wrap(dex).order(ByteOrder.LITTLE_ENDIAN),
+                        (int) mapOff);
                 long available = Math.min(fileSize, dex.length) - mapOff;
-                if (mapItems > available / 12) {
+                // map_list = uint32 size + size * map_item(12 bytes). The 4-byte
+                // size field must be discounted before dividing by the item size.
+                if (mapItems > (available - 4) / 12) {
                     report.add("map list exceeds file boundaries");
                 }
             }
