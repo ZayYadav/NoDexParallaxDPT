@@ -151,14 +151,6 @@ static void tamperLocked() {
     g_payload_present = false;
 }
 
-static void tamper() {
-    {
-        std::lock_guard<std::mutex> guard(g_load_mutex);
-        tamperLocked();
-    }
-    reportSecurityRisk(PARALLAX_SECURITY_PAYLOAD_TAMPER_BIT);
-}
-
 static bool arithmeticException(JNIEnv *env) {
     jclass cls = env->FindClass("java/lang/ArithmeticException");
     if (cls != nullptr) {
